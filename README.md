@@ -50,14 +50,22 @@ Everything runs on free tiers that don't need a credit card: **Cloudflare Worker
 
 | Job | Schedule (UTC) | What it does | D1 writes/day |
 |---|---|---|---|
-| `ingest-gharchive` | hourly :17 | Stream the hour's file and count WatchEvents per repo into `raw/hourly/`. Catches up to 48h back | 0 |
+| `ingest-gharchive` | hourly :05 (Worker) | Stream the hour's file and count WatchEvents per repo into `raw/hourly/`. Catches up to 48h back | 0 |
 | `rank` | hourly, after ingest | Fresh stars for ~1,200 movers (GraphQL, 100/query), then Today/Week/Month × Trending/Rising/New, HOT = top 1%, spam guard. One row per list | ~6k |
 | build + deploy | hourly, after rank | `build-snapshot` → `build:static` → OpenNext build → asset check → deploy | a few (`first_published_at`) |
-| `refresh-metadata` | every 6h :41 | Search discovery, GraphQL for the tracked set, spam guard (top 300), READMEs. Unchanged rows are skipped | ≤20k |
-| `snapshot` | daily 01:20 | Daily file from star history, `repo_daily` rows, `ranking_history` | ~6k |
+| `refresh-metadata` | 00:40, 06:40, 12:40, 18:40 (Worker) | Search discovery, GraphQL for the tracked set, spam guard (top 300), READMEs. Unchanged rows are skipped | ≤20k |
+| `snapshot` | daily 01:20 (Worker) | Daily file from star history, `repo_daily` rows, `ranking_history` | ~6k |
 | `rollup-and-prune` | daily, after snapshot | Delete hourly files >48h and daily files >35d. Prune `repo_daily` >400d, stale repos and old `job_runs`. Recompute topics | ~1–6k |
 | `summaries` | daily, after prune | Gemini summaries for the top 40 repos and template summaries for the rest. Never fails | ≤1k |
 | `digests` | daily, after summaries | Weekly digest for the last full ISO week, monthly for the last full month, if missing and fully covered by tracking. Gemini intro, template fallback | ≤2 |
+
+**Reliable schedule.** GitHub's own cron skipped most "hourly" runs (6 runs in ~30 h). The small `gitrepos-cron` Worker (`cron/`) runs a Cron Trigger every 10 minutes on Workers Free and starts the workflows with `workflow_dispatch`:
+- **Slots:** hourly from :05, metadata at 00:40 / 06:40 / 12:40 / 18:40, daily at 01:20 (UTC). A slot stays due until a run of that workflow exists for it, so a missed tick catches up on the next one. Cancelled and deploy-only runs don't count.
+- **No double runs:** a workflow that's already queued or running is skipped, and nothing is dispatched while another run is waiting in the shared `data-branch` queue (GitHub keeps only one waiting run per group, so a new one would cancel it). At most one dispatch per tick, daily → metadata → hourly.
+- **GitHub cron stays as a backup** (hourly :47, metadata :55, daily 01:50). Each workflow's first job, `gate` (`cron/src/gate.ts`), ends a `schedule` run straight away when the Worker already covered the slot. The `data-branch` concurrency group sits on the main job, so the gate never waits in the queue.
+- **Honest "updated X ago":** each tick reads the site's `/status.json`. If the data is more than 2.5 h old, the Worker logs `stale` and re-dispatches hourly (at most every 50 min) even mid-slot. The site itself computes the age in the browser (see "Requests and size").
+- **Logs:** every decision goes to Workers Logs. Dispatches, errors, blocked skips and stale alerts also go to the D1 `dispatch_log` table (kept 14 days). `https://gitrepos-cron.gitrepos.workers.dev/health` shows the token status, the last dispatch, the site's data age and the last 20 log rows.
+- **Deploys:** CI deploys the Worker on every push to `main` (`deploy-cron` in `ci.yml`). Locally: `npm run cron:deploy`.
 
 Every job writes a row to `job_runs` with start, end, status, rows read and written, DB size and any error.
 - **Pre-flight.** Each workflow starts with `scripts/preflight.ts`, which stops the run with one clear message (in the log and the run summary) if:
@@ -279,6 +287,29 @@ In the repo, go to **Settings → Secrets and variables → Actions**.
 - **Expect thin lists at first.** Today needs about 24h of star history, Week about 7 days and Month about 30 days. Until then, gains are counted only from when tracking started, so lists fill in over the first few days.
 - **Keepalive.** A monthly workflow re-enables the cron workflows, because GitHub disables them after 60 days without repository activity.
 
+### 5b. Schedule token for the gitrepos-cron Worker
+
+The Worker needs a GitHub token that can start workflows in this repo, and nothing else. Never paste it into a chat or commit it.
+
+1. On GitHub, signed in as **moabbas7**: avatar → **Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token**.
+2. Fill in:
+   - **Token name:** `gitrepos-cron`
+   - **Resource owner:** `moabbas7`
+   - **Expiration:** 1 year (put a reminder in your calendar; `/health` shows `token: invalid` once it expires)
+   - **Repository access:** *Only select repositories* → `moabbas7/gitrepos`
+   - **Permissions → Repository permissions → Actions:** *Read and write*. *Metadata: Read-only* is added automatically. Leave everything else at *No access*.
+3. **Generate token** and copy it.
+4. In a terminal in this repo (wrangler must be logged in to the same Cloudflare account):
+
+   ```bash
+   npx wrangler secret put GITHUB_DISPATCH_TOKEN -c cron/wrangler.jsonc
+   ```
+
+   Paste the token at the hidden prompt. It goes straight to Cloudflare and survives later deploys.
+5. Check `https://gitrepos-cron.gitrepos.workers.dev/health`: `token` should be `ok`, and within 10 minutes `lastDispatch` should show a `dispatched` row (and **Actions** a new `workflow_dispatch` run).
+
+To rotate the token, repeat steps 1–4. To stop the Worker, `npx wrangler delete -c cron/wrangler.jsonc`; the GitHub cron backups then run on their own.
+
 ### 6. Running jobs locally
 
 ```bash
@@ -315,6 +346,7 @@ The tests cover:
 - write-minimal repo sync
 - the D1 REST client: parameter/statement chunking, retries, budget
 - the Gemini fallback paths
+- the schedule: slots, catch-up, no double dispatch, the data-branch queue rule, priority, stale re-dispatch, and the backup-cron gate
 - the schema and seed, loaded into the real migrations on `node:sqlite`
 - page selection and stable pages (priority, pins, budget, retirement, prune protection, first publication)
 - early-days readiness, landing pages, related repos, search index, sitemaps, badges, the CC0 export, SEO helpers
@@ -357,6 +389,7 @@ jobs/                 pipeline jobs (tsx) and jobs/lib shared logic
 migrations/           D1 schema
 scripts/              seed, build snapshot, emit static artifacts, asset-limit check
 tests/                vitest
-.github/workflows/    hourly, metadata, daily, ci, keepalive
+.github/workflows/    hourly, metadata, daily, ci, keepalive, hide-repo
+cron/                 gitrepos-cron Worker (schedule dispatcher) + the backup-cron gate
 DESIGN.md             design system (colours from brand/logo.png)
 ```

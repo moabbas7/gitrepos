@@ -65,3 +65,27 @@ jobs:
       - name: OpenNext build + asset limit check
         timeout-minutes: 10
         run: npm run cf:build && npm run cf:check
+
+  # The gitrepos-cron Worker (cron/): dispatches hourly/metadata/daily on schedule. Deployed on
+  # every push to main after the tests pass (an unchanged Worker redeploys in seconds). Its
+  # GITHUB_DISPATCH_TOKEN secret is set once by hand (README: Reliable schedule) and survives deploys.
+  deploy-cron:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Deploy gitrepos-cron
+        if: env.CLOUDFLARE_API_TOKEN != ''
+        run: npx wrangler deploy -c cron/wrangler.jsonc

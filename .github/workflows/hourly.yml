@@ -4,7 +4,9 @@ run-name: ${{ inputs.deploy_only && 'hourly (deploy only)' || 'hourly (ingest â†
 
 on:
   schedule:
-    - cron: "17 * * * *" # off the top of the hour, when Actions is least loaded
+    # Backup only: the gitrepos-cron Worker dispatches this every hour at :05+ (GitHub skips most
+    # scheduled runs). The gate job skips this run when the Worker already covered the hour.
+    - cron: "47 * * * *"
   workflow_dispatch:
     inputs:
       deploy:
@@ -15,11 +17,6 @@ on:
         description: "Skip ingest + rank; only rebuild and deploy (used by hide-repo)"
         type: boolean
         default: false
-
-# Every workflow that writes the data branch shares this group, so writes never overlap.
-concurrency:
-  group: data-branch
-  cancel-in-progress: false
 
 permissions:
   contents: write # push the data branch (never main)
@@ -40,7 +37,37 @@ env:
   DATA_PUSH: "1"
 
 jobs:
+  # Backup for the gitrepos-cron Worker: a GitHub `schedule` run only proceeds if the Worker
+  # hasn't already covered this slot (cron/src/plan.ts). No concurrency group, so it never queues.
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      run: ${{ steps.gate.outputs.run }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: cron/src
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node cron/src/gate.ts hourly.yml
+
   pipeline:
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
+    # Every workflow that writes the data branch shares this group, so writes never overlap. It's
+    # on the job (not the workflow) so the gate above never waits in, or disturbs, the queue.
+    concurrency:
+      group: data-branch
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:

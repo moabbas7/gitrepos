@@ -6,7 +6,7 @@
     "dev": "next dev",
     "build": "next build",
     "lint": "eslint",
-    "typecheck": "next typegen && tsc --noEmit",
+    "typecheck": "next typegen && tsc --noEmit && tsc --noEmit -p cron",
     "test": "vitest run",
     "test:watch": "vitest",
     "cf:build": "opennextjs-cloudflare build",
@@ -29,7 +29,8 @@
     "hide": "tsx scripts/moderate.ts hide",
     "allow": "tsx scripts/moderate.ts allow",
     "unhide": "tsx scripts/moderate.ts unhide",
-    "build:report": "tsx scripts/build-report.ts"
+    "build:report": "tsx scripts/build-report.ts",
+    "cron:deploy": "wrangler deploy -c cron/wrangler.jsonc"
   },
   "dependencies": {
     "@opennextjs/cloudflare": "^1.20.18",

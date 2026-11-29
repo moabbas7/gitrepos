@@ -2,12 +2,9 @@ name: refresh-metadata (every 6h)
 
 on:
   schedule:
-    - cron: "41 */6 * * *"
+    # Backup only: the gitrepos-cron Worker dispatches this at 00:40/06:40/12:40/18:40.
+    - cron: "55 */6 * * *"
   workflow_dispatch:
-
-concurrency:
-  group: data-branch
-  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -23,7 +20,37 @@ env:
   DATA_PUSH: "1"
 
 jobs:
+  # Backup for the gitrepos-cron Worker: a GitHub `schedule` run only proceeds if the Worker
+  # hasn't already covered this slot (cron/src/plan.ts). No concurrency group, so it never queues.
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      run: ${{ steps.gate.outputs.run }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: cron/src
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node cron/src/gate.ts metadata.yml
+
   refresh:
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
+    # Every workflow that writes the data branch shares this group, so writes never overlap. It's
+    # on the job (not the workflow) so the gate above never waits in, or disturbs, the queue.
+    concurrency:
+      group: data-branch
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:

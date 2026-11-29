@@ -1,0 +1,29 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  // Dispatches the pipeline workflows on schedule (GitHub's cron skips most runs).
+  // Deployed by CI (ci.yml, job deploy-cron). Secret: GITHUB_DISPATCH_TOKEN (see README).
+  "name": "gitrepos-cron",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-20",
+  "workers_dev": true,
+  "preview_urls": false,
+  "triggers": {
+    // Workers Free allows 5 Cron Triggers per account; this uses one. Each tick reconciles all
+    // three schedules (see src/plan.ts).
+    "crons": ["*/10 * * * *"]
+  },
+  "vars": {
+    "REPO": "moabbas7/gitrepos",
+    "REF": "main",
+    "SITE_URL": "https://gitrepos.gitrepos.workers.dev"
+  },
+  "d1_databases": [
+    {
+      // Same database as the site: only the dispatch_log table is written.
+      "binding": "DB",
+      "database_name": "gitrepos",
+      "database_id": "b511d7a1-1b38-4a21-983b-426bb16f6a5c"
+    }
+  ],
+  "observability": { "enabled": true }
+}

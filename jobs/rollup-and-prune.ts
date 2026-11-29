@@ -26,6 +26,7 @@ main("rollup-and-prune", async (ctx) => {
   const staleReposDeleted = await pruneStaleRepos(ctx.db, iso(config.staleRepoDays), ctx.budget, 2000, new Set(pages.selection.build));
   const staleLists = await ctx.db.run("DELETE FROM rankings WHERE computed_at < ?", [iso(2)]);
   const oldRuns = await ctx.db.run("DELETE FROM job_runs WHERE started_at < ?", [iso(config.jobRunsRetentionDays)]);
+  const oldDispatches = await ctx.db.run("DELETE FROM dispatch_log WHERE ts < ?", [iso(config.dispatchLogRetentionDays)]);
   const topics = await recomputeTopics(ctx.db, now);
 
   Object.assign(ctx.meta, {
@@ -36,6 +37,7 @@ main("rollup-and-prune", async (ctx) => {
     pagesRetired: pages.selection.retired.length,
     staleListsDeleted: staleLists.changes,
     jobRunsDeleted: oldRuns.changes,
+    dispatchLogDeleted: oldDispatches.changes,
     topics,
     writesToday: ctx.budget.used,
     budget: ctx.budget.budget,

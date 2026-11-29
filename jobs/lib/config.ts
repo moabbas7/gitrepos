@@ -50,6 +50,8 @@ export const config = {
   repoDailyRetentionDays: 400,
   staleRepoDays: 90,
   jobRunsRetentionDays: 90,
+  /** gitrepos-cron Worker log (dispatch_log). */
+  dispatchLogRetentionDays: 14,
   userAgent: "gitrepos-pipeline (+https://github.com/moabbas7/gitrepos)",
 };
 
