@@ -6,7 +6,7 @@ import type { ReactElement } from "react";
 
 export const OG_SIZE = { width: 1200, height: 630 } as const;
 /** Bump when a template changes so cached images are regenerated. */
-export const OG_TEMPLATE_VERSION = 4;
+export const OG_TEMPLATE_VERSION = 5;
 
 const BLACK = "#07070B";
 const WHITE = "#FAFAFA";
@@ -70,9 +70,11 @@ export interface RepoOgProps {
   name: string;
   description: string | null;
   language: string | null;
-  stars: string; // pre-formatted (compact) so the cache key only changes when the image does
-  gained: string | null; // "+1.2k this week"
-  placement: string | null; // "#3 trending today"
+  /** Pre-formatted and coarse ("8.1k", "520+") so the image only changes when the number visibly does. */
+  stars: string;
+  /** Up to 3 topics. Stable text instead of the hourly placement / weekly gain, so OG images
+   * (and their uploads) don't change every hour. */
+  topics: string[];
 }
 
 export function RepoOg({ logo, p }: { logo: string; p: RepoOgProps }) {
@@ -80,24 +82,6 @@ export function RepoOg({ logo, p }: { logo: string; p: RepoOgProps }) {
   return (
     <Frame logo={logo} footer="gitrepos · trending on GitHub">
       <div style={{ display: "flex", flexDirection: "column", gap: 22 }}>
-        {p.placement && (
-          <div style={{ display: "flex" }}>
-            <div
-              style={{
-                display: "flex",
-                padding: "8px 18px",
-                borderRadius: 9999,
-                fontFamily: "JetBrains Mono",
-                fontSize: 22,
-                textTransform: "uppercase",
-                letterSpacing: "0.06em",
-                backgroundImage: `linear-gradient(rgba(7,7,11,.3), rgba(7,7,11,.3)), ${GRAD}`,
-              }}
-            >
-              {p.placement}
-            </div>
-          </div>
-        )}
         <div style={{ display: "flex", flexWrap: "wrap", fontFamily: "JetBrains Mono", fontSize: long ? 56 : 72, lineHeight: 1.1 }}>
           <span style={{ color: w(0.5) }}>{p.owner}/</span>
           <span>{p.name}</span>
@@ -114,22 +98,12 @@ export function RepoOg({ logo, p }: { logo: string; p: RepoOgProps }) {
             </svg>
             {p.stars}
           </span>
-          {p.gained && (
-            <span style={{ display: "flex", alignItems: "center", gap: 10, color: WHITE }}>
-              <svg width="22" height="22" viewBox="0 0 10 10">
-                <defs>
-                  <linearGradient id="up" x1="0" x2="1" y1="1" y2="0">
-                    <stop offset="0" stopColor="#049DFF" />
-                    <stop offset="0.5" stopColor="#612BFB" />
-                    <stop offset="1" stopColor="#FD26FE" />
-                  </linearGradient>
-                </defs>
-                <path d="M5 0.8 L9.6 9.2 L0.4 9.2 Z" fill="url(#up)" />
-              </svg>
-              {p.gained}
-            </span>
-          )}
           {p.language && <span>{p.language}</span>}
+          {p.topics.map((t) => (
+            <span key={t} style={{ color: w(0.5) }}>
+              #{t}
+            </span>
+          ))}
         </div>
       </div>
     </Frame>

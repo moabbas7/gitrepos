@@ -8,13 +8,15 @@
  *   /badge/featured.svg + /badge/<owner>/<name>.svg (ranked repos only)
  *   /og/repo/*.png + /og/page/*.png       pre-generated OG images (cached by content hash)
  *   /hidden.json                          hashed names of hidden repos (the 404 page never links them)
+ *   /status.json                          data freshness for the "updated X ago" line (read in the browser)
  * Runs after build-snapshot and before the Next build: `npm run build:static`.
  */
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { ImageResponse } from "next/og";
-import { compactNumber, PERIOD_LABEL } from "@/lib/format";
+import { compactNumber } from "@/lib/format";
+import { optimizePng } from "@/lib/og/optimize";
 import { OG_SIZE, OG_TEMPLATE_VERSION, PageOg, RepoOg, type PageOgProps, type RepoOgProps } from "@/lib/og/templates";
 import { ogSafe, ogSafeText } from "@/lib/og/text";
 import { SITE_URL } from "@/lib/site";
@@ -28,7 +30,7 @@ import { EMPTY_SNAPSHOT } from "@/lib/site-data/types";
 
 const PUBLIC = "public";
 /** Everything this script owns inside public/ — wiped and rewritten on every run. */
-export const EMITTED = ["lists", "sitemaps", "data", "badge", "og", "search-index.json", "sitemap.xml", "hidden.json"];
+export const EMITTED = ["lists", "sitemaps", "data", "badge", "og", "search-index.json", "sitemap.xml", "hidden.json", "status.json"];
 const OG_CACHE = ".data/og-cache";
 /** Committed last-resort OG image (used only if even the shared images can't be rendered). */
 const OG_STATIC_FALLBACK = "lib/og/fallback.png";
@@ -43,8 +45,17 @@ function write(path: string, body: string | Buffer) {
 /** Static page paths that go in the sitemap (repo/landing pages are added from the snapshot). */
 export const STATIC_PATHS = ["/", "/rising", "/new", "/languages", "/topics", "/digests", "/methodology", "/about", "/data", "/privacy", "/terms"];
 
+/**
+ * lastmod is a date (YYYY-MM-DD), not the hourly build time: sitemaps then change at most once a
+ * day, and a repo's lastmod is its own last change (latest daily history point, or last push).
+ */
 export function sitemapGroups(site: Site): Record<string, SitemapUrl[]> {
-  const gen = site.snap.generatedAt;
+  const gen = site.snap.generatedAt.slice(0, 10);
+  const lastChange = (r: Site["repos"][number]) => {
+    const hist = site.snap.history[r.id];
+    const d = [hist?.at(-1)?.[0], r.pushedAt?.slice(0, 10)].filter((x): x is string => !!x).sort().at(-1);
+    return d && d < gen ? d : gen;
+  };
   return {
     pages: STATIC_PATHS.map((path) => ({ path, lastmod: gen, priority: path === "/" ? 1 : 0.6 })),
     languages: site.languages.map((l) => ({ path: `/language/${l.slug}`, lastmod: gen, priority: 0.7 })),
@@ -52,7 +63,7 @@ export function sitemapGroups(site: Site): Record<string, SitemapUrl[]> {
     digests: site.snap.digests.map((d) => ({ path: `/${d.kind}/${d.periodKey}`, lastmod: d.publishedAt, priority: 0.5 })),
     repos: site.repos.map((r) => ({
       path: `/repo/${r.owner}/${r.name}`,
-      lastmod: r.reason === "ranked" || r.reason === "pinned" ? gen : (r.pushedAt ?? gen),
+      lastmod: lastChange(r),
       priority: r.reason === "ranked" || r.reason === "pinned" ? 0.8 : 0.4,
     })),
   };
@@ -104,12 +115,19 @@ function ogFonts() {
 }
 const LOGO = `data:image/png;base64,${readFileSync(join(PUBLIC, "logo.png")).toString("base64")}`;
 
+/** Coarse star count for OG images: exact below 100, "520+" below 1,000, compact above. */
+export function ogStars(n: number): string {
+  if (n < 100) return String(n);
+  if (n < 1000) return `${Math.floor(n / 10) * 10}+`;
+  return compactNumber(n);
+}
+
 export type OgJob = { out: string; kind: "repo"; props: RepoOgProps } | { out: string; kind: "page"; props: PageOgProps };
 
 async function renderOg(job: OgJob): Promise<Buffer> {
   const el = job.kind === "repo" ? <RepoOg logo={LOGO} p={job.props} /> : <PageOg logo={LOGO} p={job.props} />;
   const res = new ImageResponse(el, { ...OG_SIZE, fonts: ogFonts() });
-  return Buffer.from(await res.arrayBuffer());
+  return optimizePng(Buffer.from(await res.arrayBuffer()));
 }
 
 const pageProps = (eyebrow: string, title: string, lead: string | null): PageOgProps => ({
@@ -146,8 +164,6 @@ export function ogJobs(site: Site): OgJob[] {
   }
   // site.repos is in page-priority order (pinned, ranked, …), so the cap renders the most important first.
   for (const r of site.repos) {
-    const gained = r.gained7d > 0 ? `+${compactNumber(r.gained7d)} ${PERIOD_LABEL.week}` : null;
-    const placement = site.placement.get(r.id);
     jobs.push({
       out: `og/repo/${`${r.owner}__${r.name}`.toLowerCase()}.png`,
       kind: "repo",
@@ -156,9 +172,8 @@ export function ogJobs(site: Site): OgJob[] {
         name: ogSafe(r.name) || "repo",
         description: ogSafeText(r.description),
         language: r.language ? ogSafe(r.language) || null : null,
-        stars: compactNumber(r.stars),
-        gained,
-        placement: placement ? ogSafe(placement) : null,
+        stars: ogStars(r.stars),
+        topics: r.topics.map((t) => ogSafe(t)).filter(Boolean).slice(0, 3),
       },
     });
   }
@@ -299,20 +314,25 @@ export async function emitStatic(
   write("search-index.json", JSON.stringify(index));
 
   // Sitemaps
-  const { index: smIndex, files } = buildSitemaps(SITE_URL, sitemapGroups(site), site.snap.generatedAt);
+  const { index: smIndex, files } = buildSitemaps(SITE_URL, sitemapGroups(site), site.snap.generatedAt.slice(0, 10));
   write("sitemap.xml", smIndex.xml);
   for (const f of files) write(f.path.slice(1), f.xml);
 
   // CC0 data
   const latest = latestRows(site);
-  const meta = (date: string) => ({ date, generatedAt: site.snap.generatedAt, source: "GitHub API + GH Archive, computed by GitRepos" });
-  write("data/latest.json", JSON.stringify(toJsonExport(meta(site.snap.generatedAt.slice(0, 10)), latest)));
+  const meta = (date: string, generatedAt: string) => ({ date, generatedAt, source: "GitHub API + GH Archive, computed by GitRepos" });
+  write("data/latest.json", JSON.stringify(toJsonExport(meta(site.snap.generatedAt.slice(0, 10), site.snap.rankingsComputedAt ?? site.snap.generatedAt), latest)));
   write("data/latest.csv", toCsv(latest));
   for (const day of site.snap.dailyExports) {
     const rows = exportRows(site, day);
-    write(`data/daily/${day.date}.json`, JSON.stringify(toJsonExport(meta(day.date), rows)));
+    // A finished day's file never changes, so it carries the day, not this build's time.
+    write(`data/daily/${day.date}.json`, JSON.stringify(toJsonExport(meta(day.date, `${day.date}T23:59:59Z`), rows)));
     write(`data/daily/${day.date}.csv`, toCsv(rows));
   }
+
+  // Freshness: pages never embed build/rank times (so unchanged pages stay byte-identical);
+  // LiveDot reads this at view time, and the gitrepos-cron Worker checks it for staleness.
+  write("status.json", JSON.stringify({ rankedAt: site.snap.rankingsComputedAt, builtAt: site.snap.generatedAt, trackingSince: site.snap.trackingSince }));
 
   // Hidden repos (hashed): the 404 page checks this before linking a repo on GitHub.
   write("hidden.json", JSON.stringify({ h: site.snap.hiddenHashes ?? [] }));

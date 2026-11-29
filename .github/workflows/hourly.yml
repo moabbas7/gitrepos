@@ -133,6 +133,20 @@ jobs:
           npm run cf:build
           npm run cf:check
 
+      # Size, files per repo and files changed since the previous deploy (job summary). The
+      # previous manifest comes from actions/cache; informational only, never fails the run.
+      - name: Restore previous build manifest
+        if: env.CLOUDFLARE_API_TOKEN != '' && (github.event_name == 'schedule' || inputs.deploy || inputs.deploy_only)
+        uses: actions/cache@v6
+        with:
+          path: .data/build-manifest.json
+          key: build-manifest-${{ github.run_id }}
+          restore-keys: build-manifest-
+      - name: Build report
+        if: env.CLOUDFLARE_API_TOKEN != '' && (github.event_name == 'schedule' || inputs.deploy || inputs.deploy_only)
+        continue-on-error: true
+        run: npx tsx scripts/build-report.ts --prev .data/build-manifest.json --out .data/build-manifest.json
+
       - name: Deploy to Cloudflare Workers
         if: env.CLOUDFLARE_API_TOKEN != '' && (github.event_name == 'schedule' || inputs.deploy || inputs.deploy_only)
         run: npx opennextjs-cloudflare deploy

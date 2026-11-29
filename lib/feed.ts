@@ -14,7 +14,8 @@ export interface FeedProps {
   language: string; // "all" or a slug
   initialItems: RepoCardData[];
   initialTotal: number;
-  computedAt: string | null;
+  /** Show the "updated X ago" line (the time itself is read from /status.json in the browser). */
+  live: boolean;
   languages: { slug: string; name: string }[];
   topicPages: string[];
   readiness: Record<RankPeriod, FeedReadiness>;

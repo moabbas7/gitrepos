@@ -9,7 +9,8 @@ export interface RepoCardData {
   stars: number;
   forks: number;
   avatarUrl: string;
-  createdAt: string; // ISO
+  /** ISO. Kept in stored ranking payloads; left out of page props (cards never show it). */
+  createdAt?: string;
   /** Stars gained in the list's period. */
   gained: number;
   /** Daily gains, oldest -> newest (7 points for cards). */

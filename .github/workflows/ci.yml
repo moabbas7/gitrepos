@@ -65,6 +65,18 @@ jobs:
       - name: OpenNext build + asset limit check
         timeout-minutes: 10
         run: npm run cf:build && npm run cf:check
+      - name: Build report
+        run: npx tsx scripts/build-report.ts --out .data/build-manifest.json
+      # Determinism: rebuilding from the same data must give byte-identical files (so hourly
+      # deploys only upload what changed). Only the files that carry the build time may differ.
+      - name: Rebuild with identical data and compare
+        timeout-minutes: 10
+        run: |
+          npm run build:snapshot
+          npx tsx scripts/emit-static.tsx --strict-og
+          npm run cf:build
+          npx tsx scripts/build-report.ts --prev .data/build-manifest.json --max-changed=0 \
+            --ignore=status.json
 
   # The gitrepos-cron Worker (cron/): dispatches hourly/metadata/daily on schedule. Deployed on
   # every push to main after the tests pass (an unchanged Worker redeploys in seconds). Its

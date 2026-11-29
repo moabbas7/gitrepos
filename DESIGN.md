@@ -173,7 +173,11 @@ All components live in `components/gr/*` and keep their public props.
 - **`GradientText`:** a gradient word with a gentle shimmer, a white sheen band translated across it with `mix-blend-mode: overlay`.
 - **`Reveal`:** a scroll-triggered fade-up with a stagger for children (IntersectionObserver plus CSS transitions).
 - **`CountUp`:** numbers count up the first time they scroll into view. A hidden final-value layer reserves the width, so there's no CLS.
-- **`LiveDot`:** a pulsing gradient dot plus "updated X min ago".
+- **`LiveDot`:** shows how fresh the data is, read from `/status.json` in the browser (never baked into the page). Three colours only, no status colours:
+  - **< 2 h:** pulsing gradient dot + "updated X min ago".
+  - **2–6 h:** dimmed white dot (white/40) + "last updated X h ago".
+  - **> 6 h:** same dimmed dot + "last updated X h ago — updates are delayed".
+  - **No data:** no dot, "updated recently".
 - **Page transition:** a short fade and rise on client-side navigations, skipped on first load.
 
 ## 5. Layout Principles

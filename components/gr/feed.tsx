@@ -129,7 +129,7 @@ export function Feed(props: FeedProps) {
             <ChevronDown aria-hidden className="pointer-events-none absolute top-1/2 right-3.5 size-4 -translate-y-1/2 text-fg/50" />
           </div>
         )}
-        {props.computedAt && <LiveDot updatedAt={props.computedAt} className="ml-auto" />}
+        {props.live && <LiveDot className="ml-auto" />}
       </div>
 
       {ready.note && <ReadinessNote note={ready.note} progress={ready.progress} />}

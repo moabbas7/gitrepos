@@ -25,7 +25,7 @@ export function feedProps(
     language,
     initialItems: items.slice(0, PAGE_SIZE),
     initialTotal: items.length,
-    computedAt: site.snap.rankingsComputedAt,
+    live: !!site.snap.rankingsComputedAt,
     languages: site.languages.map((l) => ({ slug: l.slug, name: l.name })),
     topicPages: site.topics.map((t) => t.topic),
     readiness: feedReadiness(site),

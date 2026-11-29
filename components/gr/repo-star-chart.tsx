@@ -1,11 +1,11 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { FilterTabs } from "./filter-tabs";
 import { LazyInView } from "./lazy-in-view";
 import { SkeletonBlock } from "./skeletons";
-import type { StarPoint } from "./star-chart";
+import { expandHistory, type CompactHistory } from "@/lib/history";
 
 const HEIGHT = 240;
 // Recharts is only downloaded when the chart approaches the viewport.
@@ -15,7 +15,8 @@ const StarChart = dynamic(() => import("./star-chart"), {
 });
 
 /** 30/90-day star history with a fixed-height box (no CLS). Needs ≥ 3 daily points. */
-export function RepoStarChart({ points }: { points: StarPoint[] }) {
+export function RepoStarChart({ history }: { history: CompactHistory }) {
+  const points = useMemo(() => expandHistory(history), [history]);
   const [range, setRange] = useState<"30" | "90">("30");
   const has90 = points.length > 30;
   const data = range === "90" ? points : points.slice(-30);

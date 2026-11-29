@@ -75,7 +75,6 @@ export function buildSite(snap: SiteSnapshot, now = new Date(snap.generatedAt)):
       stars: r.stars,
       forks: r.forks,
       avatarUrl: r.avatarUrl,
-      createdAt: r.createdAt ?? "",
       gained,
       spark: spark(r.id),
       rank,

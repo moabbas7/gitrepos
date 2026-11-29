@@ -4,7 +4,7 @@
  *
  *   npx tsx scripts/build-report.ts                         # report
  *   npx tsx scripts/build-report.ts --out .data/build-manifest.json
- *   npx tsx scripts/build-report.ts --prev .data/build-manifest.prev.json [--max-changed=0]
+ *   npx tsx scripts/build-report.ts --prev .data/build-manifest.prev.json [--max-changed=0 --ignore=status.json,…]
  *
  * Wrangler uploads static assets by content hash, so "would upload" counts the files whose
  * content hash is not in the previous build: that is the real per-deploy upload. Paths that
@@ -15,7 +15,7 @@
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
-import { diffManifests, summarize, type Manifest } from "../lib/build-report";
+import { changedPaths, diffManifests, summarize, type Manifest } from "../lib/build-report";
 
 const ASSETS = ".open-next/assets";
 const CACHE = ".open-next/cache";
@@ -59,7 +59,9 @@ const prevPath = arg("prev");
 let changed = 0;
 if (prevPath && existsSync(prevPath)) {
   const d = diffManifests(JSON.parse(readFileSync(prevPath, "utf8")) as Manifest, manifest);
-  changed = d.changedPaths + d.addedPaths;
+  // --ignore: paths that change on every build by design (status.json, data/latest.*).
+  const ignore = new Set((arg("ignore") ?? "").split(",").filter(Boolean));
+  changed = changedPaths(JSON.parse(readFileSync(prevPath, "utf8")) as Manifest, manifest).filter((p) => !ignore.has(p)).length;
   lines.push(
     ``,
     `### Changes since the previous build`,
@@ -80,6 +82,6 @@ if (json) writeFileSync(json, JSON.stringify({ ...s, changed }, null, 2));
 
 const maxChanged = arg("max-changed");
 if (maxChanged !== undefined && prevPath && changed > Number(maxChanged)) {
-  console.error(`[build-report] ${changed} paths changed, more than --max-changed=${maxChanged}`);
+  console.error(`[build-report] ${changed} paths changed with identical data, more than --max-changed=${maxChanged}: the build is not deterministic`);
   process.exit(1);
 }

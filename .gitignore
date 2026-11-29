@@ -40,3 +40,4 @@ next-env.d.ts
 /public/search-index.json
 /public/sitemap.xml
 /public/hidden.json
+/public/status.json

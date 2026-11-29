@@ -18,6 +18,7 @@ import { JsonLd } from "@/components/gr/json-ld";
 import { LiveDot } from "@/components/gr/live-dot";
 import { RepoList } from "@/components/gr/repo-list";
 import { RepoStarChart } from "@/components/gr/repo-star-chart";
+import { compactHistory } from "@/lib/history";
 import { StatTile } from "@/components/gr/stat-tile";
 import { compactNumber, groupedNumber } from "@/lib/format";
 import { ADS_ENABLED, SITE_URL } from "@/lib/site";
@@ -136,7 +137,7 @@ export default async function RepoPage({ params }: PageProps<"/repo/[owner]/[nam
             {placement ? (
               <>
                 <span className="inline-flex h-8 items-center rounded-full border border-fg/10 px-3 font-mono text-xs uppercase tracking-[0.06em] text-fg">{placement}</span>
-                <LiveDot updatedAt={site.snap.rankingsComputedAt ?? site.snap.generatedAt} />
+                <LiveDot />
               </>
             ) : (
               <p className="font-mono text-xs text-fg/50">
@@ -189,7 +190,7 @@ export default async function RepoPage({ params }: PageProps<"/repo/[owner]/[nam
                   Stars went from {groupedNumber(points[0].stars)} on {points[0].date} to {groupedNumber(points[points.length - 1].stars)} on{" "}
                   {points[points.length - 1].date}.
                 </p>
-                <RepoStarChart points={points} />
+                <RepoStarChart history={compactHistory(points)} />
               </>
             ) : (
               <EmptyState eyebrow="Collecting star history" title="The chart fills in as daily snapshots arrive.">

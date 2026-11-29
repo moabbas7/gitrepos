@@ -102,3 +102,12 @@ export function diffManifests(prev: Manifest, next: Manifest): ManifestDiff {
   for (const p of a.keys()) if (!b.has(p)) d.removedPaths++;
   return d;
 }
+
+/** Added or changed paths (normalised), for the determinism check. */
+export function changedPaths(prev: Manifest, next: Manifest): string[] {
+  const a = new Map(Object.entries(prev).map(([p, f]) => [normalizePath(p), f.hash]));
+  return Object.entries(next)
+    .map(([p, f]) => [normalizePath(p), f.hash] as const)
+    .filter(([p, h]) => a.get(p) !== h)
+    .map(([p]) => p);
+}

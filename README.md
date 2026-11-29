@@ -178,7 +178,25 @@ Every public page is prerendered from `.data/site.json` at build time. Pages nev
 ### Requests and size
 
 - **Worker requests:** pages are prerendered into the OpenNext cache and served by the Worker through cache interception. That's very little CPU, but **each page view counts toward Workers Free's 100k requests/day**. Lists, search, OG images, badges and data files are true static assets and don't count. Links in lists use `prefetch={false}`, so scrolling a list doesn't fire RSC prefetches.
-- **Page size:** a repo page is about 110 KB of HTML (about 15 KB gzipped).
+- **Page size:** a repo page's cache entry is about 166 KB (HTML about 105 KB, about 15 KB gzipped, plus the RSC payload for client navigation).
+- **Small, deterministic deploys.** Wrangler uploads static assets by content hash, so only changed files cost upload time. Hourly builds are kept byte-stable:
+  - **Build id = the code commit** (`generateBuildId` in `next.config.ts`), not a random id. Data-only rebuilds keep the same cache paths and flight data.
+  - **No build or rank times in pages.** "updated X ago" (`LiveDot`) reads `/status.json` in the browser, sitemap `lastmod` is a date (a repo's own last change), and past daily exports carry their day.
+  - **Repo pages drop prefetch segments** (`scripts/slim-cache.ts`, part of `npm run cf:build`). Nothing prefetches repo pages (`prefetch={false}` everywhere), so `segmentData` (about a third of each entry, including `_full`, a copy of `rsc`) was never served. Clicks are answered from `rsc`, hard loads from `html`.
+  - **Leaner props:** the star chart gets `[day, stars]` tuples, and cards don't carry unused fields.
+  - **OG images** stay 1200×630 PNG (the size every social site shows as a large card) but are compressed as palette PNGs with `sharp` (about 42 KB instead of 101 KB). Their text is stable: coarse star counts ("520+", "8.1k") and topics instead of the hourly rank and weekly gain, so they only re-render when the image visibly changes.
+  - **Measured** with `scripts/build-report.ts` (600 seeded repos; `scripts/perturb.ts` gives 5% of repos a few stars, like an hour of real change):
+
+    | | Before | After |
+    |---|---:|---:|
+    | Total size | 243.3 MiB | 145.5 MiB |
+    | Repo page / OG image | 271 KiB / 101 KiB | 166 KiB / 42 KiB |
+    | Files per repo | 3 | 3 |
+    | Changed files, rebuild with identical data | 795 (180 MiB) | 3 (0.5 MiB) |
+    | Changed files after a 5% star change | 795 (180 MiB) | 332 (43.5 MiB) |
+
+    At 5,000 repos that's roughly 1.1 GB per build (was about 2 GB), of which only the changed pages upload. With identical data only `status.json` and `data/latest.*` differ. A repo page also changes when one of its six "similar repositories" gains stars, which accounts for most of the 181 changed repo pages.
+  - **Checks:** CI's `build-realistic` rebuilds from the same data and fails if anything but `status.json` changes. Each hourly deploy writes the size, files per repo and changed-file count to the job summary.
 
 ## Free-tier budget
 
@@ -352,6 +370,7 @@ The tests cover:
 - early-days readiness, landing pages, related repos, search index, sitemaps, badges, the CC0 export, SEO helpers
 - digests (ISO weeks, coverage, row picking, template intro)
 - emitted artifacts: an empty snapshot builds cleanly, and no README text ever reaches the snapshot or `public/`
+- deploy size: the honest freshness states, compact star history, cache slimming, coarse OG stars, date-only sitemap `lastmod`, and the build report's diff
 - OG images: text sanitising, render cap, time budget, per-image timeout, shared-image fallbacks, and a real render of non-Latin descriptions with no font downloads
 
 **CI** runs two jobs:
