@@ -19,10 +19,12 @@ import {
   getReposByIds,
   latestRankingHistoryDate,
   listDigests,
+  listHidden,
   listRankingHistory,
   listTopics,
   trackingSince,
 } from "@/lib/db/public";
+import { filterHidden, hiddenHashes } from "@/lib/site-data/hidden";
 import { toSnapshotRepo } from "@/lib/site-data/snapshot-repo";
 import type { DailyExport, SiteSnapshot } from "@/lib/site-data/types";
 import { config } from "../jobs/lib/config";
@@ -51,12 +53,13 @@ main("build-snapshot", async (ctx) => {
 
   const pages = await computePageSelection(db, now, { maxFiles: config.maxAssetFiles, maxPrebuilt: config.maxPrebuiltRepos });
   const { selection } = pages;
-  const [rows, topics, digests, since, latest] = await Promise.all([
+  const [rows, topics, allDigests, since, latest, hidden] = await Promise.all([
     getReposByIds(db, selection.build),
     listTopics(db, 300),
     listDigests(db),
     trackingSince(db),
     latestRankingHistoryDate(db),
+    listHidden(db),
   ]);
   const order = new Map(selection.build.map((id, i) => [id, i]));
   const repos = rows
@@ -92,6 +95,11 @@ main("build-snapshot", async (ctx) => {
   const marked = await markPublished(db, selection.newlyPublished, nowIso, ctx.budget);
   if (marked < selection.newlyPublished.length) ctx.setStatus("partial");
 
+  // Hidden repos (spam or blocklisted) leave every list, digest and export at this build, even
+  // before the next rank run rewrites the stored rankings (deploy-only rebuilds after a hide).
+  const visible = filterHidden({ rankings: pages.rankings, digests: allDigests, dailyExports }, hidden);
+  const digests = visible.digests;
+
   const keep = new Set(repos.map((r) => String(r.id)));
   const computed = pages.rankings.map((r) => r.computedAt).sort();
   const snapshot: SiteSnapshot = {
@@ -106,12 +114,13 @@ main("build-snapshot", async (ctx) => {
       rankedLists: pages.rankings.length,
       pageBudget: pages.budget,
     },
-    rankings: pages.rankings,
+    rankings: visible.rankings,
     repos,
     topics,
     digests,
     history: Object.fromEntries(Object.entries(history).filter(([id]) => keep.has(id))),
-    dailyExports,
+    dailyExports: visible.dailyExports,
+    hiddenHashes: hiddenHashes(hidden),
   };
   writeFileSync(join(OUT_DIR, "site.json"), JSON.stringify(snapshot));
 
@@ -127,6 +136,8 @@ main("build-snapshot", async (ctx) => {
     lists: pages.rankings.length,
     historyKey: key,
     historyFetched: fetched,
+    hidden: hidden.names.size,
+    hiddenListItemsRemoved: visible.removed,
   });
   ctx.setSource(ctx.jobDb.mode);
   ctx.log(

@@ -39,3 +39,4 @@ next-env.d.ts
 /public/og/
 /public/search-index.json
 /public/sitemap.xml
+/public/hidden.json

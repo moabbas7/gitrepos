@@ -1,4 +1,6 @@
 name: hourly (ingest → rank → build → deploy)
+# Deploy-only runs (hide-repo) get their own title: the cron Worker doesn't count them as the hour's run.
+run-name: ${{ inputs.deploy_only && 'hourly (deploy only)' || 'hourly (ingest → rank → build → deploy)' }}
 
 on:
   schedule:
@@ -9,6 +11,10 @@ on:
         description: "Build and deploy the site after ranking"
         type: boolean
         default: true
+      deploy_only:
+        description: "Skip ingest + rank; only rebuild and deploy (used by hide-repo)"
+        type: boolean
+        default: false
 
 # Every workflow that writes the data branch shares this group, so writes never overlap.
 concurrency:
@@ -49,20 +55,22 @@ jobs:
 
       - name: Ingest GH Archive
         id: ingest
+        if: ${{ !inputs.deploy_only }}
         run: npm run job:ingest
         continue-on-error: true # a GH Archive outage must not stop ranking (rank falls back to Search)
 
       - name: Rank
         id: rank
+        if: ${{ !inputs.deploy_only }}
         run: npm run job:rank
 
       - name: Publish data branch
-        if: ${{ !cancelled() && steps.preflight.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.preflight.outcome == 'success' && !inputs.deploy_only }}
         run: npx tsx jobs/data.ts publish "hourly $(date -u +%Y-%m-%dT%H:%MZ)"
 
       # ---- Build + deploy (skipped until Cloudflare secrets exist) ----
       - name: Restore star-history cache
-        if: env.CLOUDFLARE_API_TOKEN != '' && (github.event_name == 'schedule' || inputs.deploy)
+        if: env.CLOUDFLARE_API_TOKEN != '' && (github.event_name == 'schedule' || inputs.deploy || inputs.deploy_only)
         uses: actions/cache@v6
         with:
           path: .data/history-*.json
@@ -70,7 +78,7 @@ jobs:
           restore-keys: history-
 
       - name: Restore OG image cache
-        if: env.CLOUDFLARE_API_TOKEN != '' && (github.event_name == 'schedule' || inputs.deploy)
+        if: env.CLOUDFLARE_API_TOKEN != '' && (github.event_name == 'schedule' || inputs.deploy || inputs.deploy_only)
         uses: actions/cache@v6
         with:
           path: .data/og-cache
@@ -78,13 +86,13 @@ jobs:
           restore-keys: og-
 
       - name: Build snapshot
-        if: env.CLOUDFLARE_API_TOKEN != '' && (github.event_name == 'schedule' || inputs.deploy)
+        if: env.CLOUDFLARE_API_TOKEN != '' && (github.event_name == 'schedule' || inputs.deploy || inputs.deploy_only)
         run: npm run build:snapshot
 
       # Lists, search index, sitemaps, /data exports, badges, OG images -> public/ (static assets).
       # OG images never fail this step: failed/slow ones use a shared image and are retried next run.
       - name: Emit static artifacts
-        if: env.CLOUDFLARE_API_TOKEN != '' && (github.event_name == 'schedule' || inputs.deploy)
+        if: env.CLOUDFLARE_API_TOKEN != '' && (github.event_name == 'schedule' || inputs.deploy || inputs.deploy_only)
         timeout-minutes: 10
         env:
           OG_MAX_RENDERS: ${{ vars.OG_MAX_RENDERS || '400' }}
@@ -92,12 +100,12 @@ jobs:
         run: npm run build:static
 
       - name: Build site (OpenNext)
-        if: env.CLOUDFLARE_API_TOKEN != '' && (github.event_name == 'schedule' || inputs.deploy)
+        if: env.CLOUDFLARE_API_TOKEN != '' && (github.event_name == 'schedule' || inputs.deploy || inputs.deploy_only)
         timeout-minutes: 15
         run: |
           npm run cf:build
           npm run cf:check
 
       - name: Deploy to Cloudflare Workers
-        if: env.CLOUDFLARE_API_TOKEN != '' && (github.event_name == 'schedule' || inputs.deploy)
+        if: env.CLOUDFLARE_API_TOKEN != '' && (github.event_name == 'schedule' || inputs.deploy || inputs.deploy_only)
         run: npx opennextjs-cloudflare deploy

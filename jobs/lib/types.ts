@@ -6,8 +6,16 @@ export interface Gains {
   month: number; // last 30 days (29 complete days + today so far)
 }
 
+export type SpamLevel = "ok" | "review" | "hide";
+
 export interface SpamVerdict {
+  /** level === 'hide': excluded from every list and page. */
   isSpam: boolean;
+  /** Missing on verdicts from the old stargazer-only guard (those are re-checked). */
+  level?: SpamLevel;
+  score?: number;
+  /** Human-readable evidence, e.g. "+3 owner account created 66 s before the repo". */
+  reasons?: string[];
   ratio: number; // share of sampled stargazers that were young accounts
   sampled: number;
   checkedAt: string;

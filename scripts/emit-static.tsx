@@ -7,6 +7,7 @@
  *   /data/latest.{json,csv}, /data/daily/<date>.{json,csv}   CC0 export
  *   /badge/featured.svg + /badge/<owner>/<name>.svg (ranked repos only)
  *   /og/repo/*.png + /og/page/*.png       pre-generated OG images (cached by content hash)
+ *   /hidden.json                          hashed names of hidden repos (the 404 page never links them)
  * Runs after build-snapshot and before the Next build: `npm run build:static`.
  */
 import { createHash } from "node:crypto";
@@ -27,7 +28,7 @@ import { EMPTY_SNAPSHOT } from "@/lib/site-data/types";
 
 const PUBLIC = "public";
 /** Everything this script owns inside public/ — wiped and rewritten on every run. */
-export const EMITTED = ["lists", "sitemaps", "data", "badge", "og", "search-index.json", "sitemap.xml"];
+export const EMITTED = ["lists", "sitemaps", "data", "badge", "og", "search-index.json", "sitemap.xml", "hidden.json"];
 const OG_CACHE = ".data/og-cache";
 /** Committed last-resort OG image (used only if even the shared images can't be rendered). */
 const OG_STATIC_FALLBACK = "lib/og/fallback.png";
@@ -312,6 +313,9 @@ export async function emitStatic(
     write(`data/daily/${day.date}.json`, JSON.stringify(toJsonExport(meta(day.date), rows)));
     write(`data/daily/${day.date}.csv`, toCsv(rows));
   }
+
+  // Hidden repos (hashed): the 404 page checks this before linking a repo on GitHub.
+  write("hidden.json", JSON.stringify({ h: site.snap.hiddenHashes ?? [] }));
 
   // Badges: generic + per ranked (and built) repo.
   write("badge/featured.svg", featuredBadgeSvg());

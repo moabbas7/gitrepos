@@ -6,6 +6,7 @@
  *  2. repo_daily upsert for published repos: gained that day + total-stars snapshot (one row each).
  *  3. ranking_history: the all-language Trending lists (for digests).
  */
+import { VISIBLE_REPO_SQL } from "@/lib/site-data/hidden";
 import { parseJsonArray } from "@/lib/db/public";
 import type { SqlValue } from "@/lib/db/types";
 import type { RepoCardData } from "@/lib/types";
@@ -34,7 +35,7 @@ main("snapshot", async (ctx) => {
   // 2. repo_daily for published repos
   if (file.reposCovered) {
     const published = await ctx.db.all<{ id: number; stars: number }>(
-      "SELECT id, stars FROM repos WHERE is_spam = 0 ORDER BY gained_7d DESC LIMIT ?",
+      `SELECT id, stars FROM repos WHERE ${VISIBLE_REPO_SQL} ORDER BY gained_7d DESC LIMIT ?`,
       [config.trackedLimit + 2000],
     );
     const rows: SqlValue[][] = [];

@@ -1,0 +1,71 @@
+name: hide-repo
+
+# Hide a repo everywhere (or allow one the spam guard flagged by mistake, or remove an entry),
+# then start a deploy-only hourly run so the site changes in ~5-8 minutes.
+#   Actions -> hide-repo -> Run workflow, or:
+#   gh workflow run hide-repo.yml -f repo=owner/name -f reason="malware lure"
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: "owner/name or https://github.com/owner/name"
+        required: true
+        type: string
+      action:
+        description: "hide = remove from the site; allow = keep visible despite the spam guard; unhide = remove the entry"
+        type: choice
+        options: [hide, allow, unhide]
+        default: hide
+      reason:
+        description: "Why (kept in the blocklist)"
+        required: false
+        type: string
+      deploy:
+        description: "Start a deploy-only run afterwards"
+        type: boolean
+        default: true
+
+concurrency:
+  group: moderate
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: write # dispatch the deploy-only hourly run
+
+env:
+  CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+  CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+  D1_DATABASE_ID: ${{ secrets.D1_DATABASE_ID }}
+
+jobs:
+  moderate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Pre-flight checks (secrets, D1, migrations)
+        run: npx tsx scripts/preflight.ts
+      - name: Update the blocklist
+        # Inputs go through env vars, never straight into the shell script.
+        env:
+          ACTION: ${{ inputs.action }}
+          REPO: ${{ inputs.repo }}
+          REASON: ${{ inputs.reason }}
+        run: |
+          npx tsx scripts/moderate.ts "$ACTION" "$REPO" --reason "$REASON"
+          echo "### ${ACTION}: \`${REPO}\`" >> "$GITHUB_STEP_SUMMARY"
+      - name: Start a deploy-only run
+        if: ${{ inputs.deploy }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run hourly.yml --repo "${{ github.repository }}" --ref "${{ github.ref_name }}" -f deploy=true -f deploy_only=true
+          echo "Deploy-only run started: the site updates in ~5-8 minutes." >> "$GITHUB_STEP_SUMMARY"

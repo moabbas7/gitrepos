@@ -3,10 +3,11 @@
  *  1. Discovery via GitHub Search (new + recently pushed repos, by language).
  *  2. GraphQL metadata (100/query) for the tracked pool: top TRACKED_LIMIT by real weekly gains,
  *     topped up with GH Archive sample hits. Each fetch adds a star-history point.
- *  3. Spam guard on the biggest movers without a fresh verdict.
+ *  3. Spam guard (signal score) on the biggest movers without a fresh verdict.
  *  4. Write-minimal sync into D1 `repos` (unchanged rows skipped) + README excerpts.
  *  5. Compact star history / metadata cache to the tracked pool.
  */
+import { VISIBLE_REPO_SQL } from "@/lib/site-data/hidden";
 import { parseJsonArray } from "@/lib/db/public";
 import type { Statement } from "@/lib/db/types";
 import type { RepoCardData } from "@/lib/types";
@@ -18,7 +19,7 @@ import { GitHub } from "./lib/github";
 import { main } from "./lib/job-run";
 import { buildCandidates, fetchAndRecord, gainsFor, isStale, loadSample, trackedPool } from "./lib/pipeline";
 import { syncRepos } from "./lib/repo-sync";
-import { evaluateStargazers, verdictIsFresh } from "./lib/spam";
+import { needsSpamCheck, reportSpam, runSpamCheck } from "./lib/spam-check";
 import { compactHistory } from "./lib/star-history";
 import { readmeToExcerpt } from "./lib/summary";
 import { DAY_MS } from "./lib/time";
@@ -44,18 +45,13 @@ main("refresh-metadata", async (ctx) => {
   const toFetch = pool.filter((id) => isStale(cache[id], now, 1));
   const fetched = await fetchAndRecord(gh, cache, hist, sample, toFetch, now);
 
-  // 3. Spam guard
+  // 3. Spam guard (signals scoring; see jobs/lib/spam.ts)
   const gained = gainsFor(hist, cache, now);
-  const toCheck = pool
-    .filter((id) => cache[id] && !cache[id].missing && !verdictIsFresh(cache[id].spam, now))
+  const toCheck = needsSpamCheck(cache, pool, now)
     .sort((a, b) => (gained.get(b)?.gains.today ?? 0) - (gained.get(a)?.gains.today ?? 0))
     .slice(0, config.spamCheckLimit);
-  const samples = await gh.stargazerSamples(toCheck.map((id) => ({ id, fullName: `${cache[id].owner}/${cache[id].name}` })));
-  let flagged = 0;
-  for (const [id, s] of samples) {
-    cache[id].spam = evaluateStargazers(s, now);
-    if (cache[id].spam!.isSpam) flagged++;
-  }
+  const spam = await runSpamCheck(gh, cache, toCheck, now);
+  reportSpam("refresh-metadata", spam, ctx.log);
 
   // 4. D1 sync (rank_today from the current Today list)
   const todayRow = await ctx.db.first<{ payload: string }>(
@@ -72,7 +68,7 @@ main("refresh-metadata", async (ctx) => {
   let readmes = 0;
   if (ctx.budget.canAfford(config.readmeLimit * 2)) {
     const need = await ctx.db.all<{ id: number; owner: string; name: string }>(
-      "SELECT id, owner, name FROM repos WHERE readme_excerpt IS NULL AND is_spam = 0 ORDER BY gained_7d DESC LIMIT ?",
+      `SELECT id, owner, name FROM repos WHERE readme_excerpt IS NULL AND ${VISIBLE_REPO_SQL} ORDER BY gained_7d DESC LIMIT ?`,
       [config.readmeLimit],
     );
     const updates: Statement[] = [];
@@ -101,8 +97,9 @@ main("refresh-metadata", async (ctx) => {
     discovery,
     pool: pool.length,
     fetched,
-    spamChecked: samples.size,
-    spamFlagged: flagged,
+    spamChecked: spam.checked,
+    spamHidden: spam.hidden.length,
+    spamReview: spam.review.length,
     ...sync,
     readmes,
     prunedMeta,

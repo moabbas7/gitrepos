@@ -4,10 +4,13 @@
  *     Archive sample says are getting attention. Each fetch adds a star-history point.
  *  2. If GH Archive is stale (> FALLBACK_AFTER_HOURS), discover repos via GitHub Search instead.
  *  3. Rank Today / Week / Month × Trending / Rising / New for 'all' + top languages, from real gains.
+ *     Blocklisted repos are left out; new entrants near the top get a spam check first.
  *  4. Upsert one D1 row per list (JSON payload); insert newly ranked repos into `repos`.
  * Never wipes: with no data, or an empty main list, existing rankings are left untouched.
  */
+import { listModeration } from "@/lib/db/public";
 import type { Statement } from "@/lib/db/types";
+import { isHidden } from "@/lib/site-data/hidden";
 import { config } from "./lib/config";
 import { DataStore } from "./lib/data-store";
 import { discoverViaSearch } from "./lib/discovery";
@@ -17,10 +20,22 @@ import { main } from "./lib/job-run";
 import { fitPayload } from "./lib/payload";
 import { archiveLagHours, buildCandidates, fetchAndRecord, gainsFor, isStale, loadSample } from "./lib/pipeline";
 import { DEFAULT_RANK_CONFIG, rankAll } from "./lib/rank-core";
-import { syncRepos } from "./lib/repo-sync";
+import { syncRepos, syncSpamVerdicts } from "./lib/repo-sync";
+import { needsSpamCheck, reportSpam, runSpamCheck, topRankedIds, type SpamCheckResult } from "./lib/spam-check";
+import type { MetaCache, RepoMeta } from "./lib/types";
 import { topSampled } from "./lib/windows";
 
 const HOURLY_TOP_MOVERS = 800;
+/** Spam-check repos within this rank of any all-language list… */
+const SPAM_CHECK_TOP = 100;
+/** …at most this many per run (≈1 GraphQL point per 5 repos), best-ranked first. */
+const SPAM_CHECK_PER_RUN = 150;
+
+/** Checked repos that came out clean (their row may still say is_spam = 1 from an older verdict). */
+function spamOk(r: SpamCheckResult, cache: MetaCache): RepoMeta[] {
+  const flagged = new Set([...r.hidden, ...r.review].map((m) => m.id));
+  return r.ids.filter((id) => !flagged.has(id) && cache[id]).map((id) => cache[id]);
+}
 const HOURLY_SAMPLE_NEW = 400;
 
 main("rank", async (ctx) => {
@@ -51,10 +66,26 @@ main("rank", async (ctx) => {
     saveStars(store, hist);
   }
 
-  // 3. Rank
+  // 3. Rank (blocklisted repos never enter a list)
   const gained = gainsFor(hist, cache, now);
-  const cands = buildCandidates(gained, cache);
-  const lists = rankAll(cands, now, DEFAULT_RANK_CONFIG);
+  const mod = await listModeration(ctx.db);
+  const rankNow = () => {
+    const c = buildCandidates(gained, cache)
+      .filter((x) => !isHidden(mod.hidden, x.meta))
+      // Allowed by hand: the spam guard's verdict doesn't apply.
+      .map((x) => (x.meta.spam?.isSpam && isHidden(mod.allowed, x.meta) ? { ...x, meta: { ...x.meta, spam: { ...x.meta.spam, isSpam: false } } } : x));
+    return { cands: c, lists: rankAll(c, now, DEFAULT_RANK_CONFIG) };
+  };
+  let { cands, lists } = rankNow();
+
+  // 3b. Spam guard for new entrants near the top, so a lure can't sit at #1 until the 6-hourly
+  // metadata refresh. Repos it hides drop out of this run's lists.
+  const spam = await runSpamCheck(gh, cache, needsSpamCheck(cache, topRankedIds(lists, SPAM_CHECK_TOP), now).filter((id) => !isHidden(mod.allowed, cache[id])).slice(0, SPAM_CHECK_PER_RUN), now);
+  if (spam.checked) {
+    saveMeta(store, cache);
+    ({ cands, lists } = rankNow());
+  }
+  reportSpam("rank", spam, ctx.log);
   const primary = lists.find((l) => l.listType === "trending" && l.period === "today" && l.language === "all");
   Object.assign(ctx.meta, {
     measured: fetched,
@@ -62,6 +93,10 @@ main("rank", async (ctx) => {
     candidates: cands.length,
     archiveLagHours: Number.isFinite(lag) ? Math.round(lag * 10) / 10 : null,
     discovery,
+    spamChecked: spam.checked,
+    spamHidden: spam.hidden.length,
+    spamReview: spam.review.length,
+    blocklisted: mod.hidden.names.size,
     githubPoints: gh.pointsUsed,
   });
   if (!primary?.items.length) {
@@ -95,7 +130,9 @@ main("rank", async (ctx) => {
     now,
     { insertOnly: true },
   );
-  Object.assign(ctx.meta, { lists: lists.length, reposInserted: sync.inserted });
+  // Verdicts for repos already in D1 (hidden ones lose their page at the next build).
+  const spamRows = await syncSpamVerdicts(ctx.db, [...spam.hidden, ...spam.review, ...spamOk(spam, cache)]);
+  Object.assign(ctx.meta, { lists: lists.length, reposInserted: sync.inserted, spamRowsUpdated: spamRows });
   ctx.setSource(source);
   if (!gh.enabled) ctx.setStatus("partial");
 });

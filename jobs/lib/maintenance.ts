@@ -1,4 +1,5 @@
 /** D1 maintenance used by rollup-and-prune (kept here so tests can run it on node:sqlite). */
+import { VISIBLE_REPO_SQL } from "@/lib/site-data/hidden";
 import { parseJsonArray } from "@/lib/db/public";
 import type { Db, SqlValue } from "@/lib/db/types";
 import type { RepoCardData } from "@/lib/types";
@@ -57,7 +58,7 @@ export async function pruneStaleRepos(
 
 /** Recomputes the topics table (top 500 by weekly gains, >= 2 repos); writes only changed rows. */
 export async function recomputeTopics(db: Db, now: Date): Promise<{ written: number; dropped: number }> {
-  const repos = await db.all<{ topics: string; gained_7d: number }>("SELECT topics, gained_7d FROM repos WHERE is_spam = 0");
+  const repos = await db.all<{ topics: string; gained_7d: number }>(`SELECT topics, gained_7d FROM repos WHERE ${VISIBLE_REPO_SQL}`);
   const agg = new Map<string, { n: number; g: number }>();
   for (const r of repos) {
     for (const t of new Set(parseJsonArray<string>(r.topics))) {

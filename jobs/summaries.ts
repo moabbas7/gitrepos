@@ -6,6 +6,7 @@
  *    repo page has original text. Template summaries are retried with AI after 7 days.
  * Never fails the job on summary errors.
  */
+import { VISIBLE_REPO_SQL } from "@/lib/site-data/hidden";
 import { parseJsonArray } from "@/lib/db/public";
 import type { Statement } from "@/lib/db/types";
 import { config } from "./lib/config";
@@ -46,7 +47,7 @@ main("summaries", async (ctx) => {
   const cols = "id, owner, name, description, language, topics, stars, gained_7d, readme_excerpt, created_at";
   const aiQueue = await ctx.db.all<Row>(
     `SELECT ${cols} FROM repos
-     WHERE is_spam = 0 AND (summary IS NULL OR (summary_source = 'template' AND (summary_at IS NULL OR summary_at < ?)))
+     WHERE ${VISIBLE_REPO_SQL} AND (summary IS NULL OR (summary_source = 'template' AND (summary_at IS NULL OR summary_at < ?)))
      ORDER BY (rank_today IS NULL), rank_today, gained_7d DESC LIMIT ?`,
     [new Date(now.getTime() - 7 * DAY_MS).toISOString(), config.summaryLimit],
   );
@@ -79,7 +80,7 @@ main("summaries", async (ctx) => {
   // Template pass for everything else that has no summary at all.
   const aiIds = new Set(aiQueue.map((r) => r.id));
   const rest = (
-    await ctx.db.all<Row>(`SELECT ${cols} FROM repos WHERE is_spam = 0 AND summary IS NULL ORDER BY gained_7d DESC LIMIT 600`)
+    await ctx.db.all<Row>(`SELECT ${cols} FROM repos WHERE ${VISIBLE_REPO_SQL} AND summary IS NULL ORDER BY gained_7d DESC LIMIT 600`)
   ).filter((r) => !aiIds.has(r.id));
   for (const r of rest) {
     template++;

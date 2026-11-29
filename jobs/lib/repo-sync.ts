@@ -37,6 +37,8 @@ interface ExistingRow {
   is_empty: number;
   is_spam: number;
   spam_checked_at: string | null;
+  spam_score: number | null;
+  spam_reasons: string | null;
   gained_24h: number;
   gained_7d: number;
   gained_30d: number;
@@ -46,7 +48,7 @@ interface ExistingRow {
 const MUTABLE = [
   "owner", "name", "description", "language", "topics", "stars", "forks", "issues", "watchers", "licence",
   "homepage", "avatar_url", "created_at", "pushed_at", "is_archived", "is_fork", "is_empty", "is_spam",
-  "spam_checked_at", "gained_24h", "gained_7d", "gained_30d", "rank_today",
+  "spam_checked_at", "spam_score", "spam_reasons", "gained_24h", "gained_7d", "gained_30d", "rank_today",
 ] as const;
 type Mutable = (typeof MUTABLE)[number];
 
@@ -72,6 +74,8 @@ export function rowValues(u: RepoUpsert): Record<Mutable, SqlValue> {
     is_empty: m.isEmpty ? 1 : 0,
     is_spam: m.spam?.isSpam ? 1 : 0,
     spam_checked_at: m.spam?.checkedAt ?? null,
+    spam_score: m.spam?.score ?? null,
+    spam_reasons: m.spam?.reasons?.length ? JSON.stringify(m.spam.reasons) : null,
     gained_24h: u.gains.today,
     gained_7d: u.gains.week,
     gained_30d: u.gains.month,
@@ -156,4 +160,30 @@ export async function syncRepos(
   );
   await db.batch([...insertStmts, ...updates]);
   return { inserted: inserts.length, updated: updates.length, unchanged };
+}
+
+/**
+ * Writes fresh spam verdicts onto existing D1 rows (the hourly rank job inserts only, so without
+ * this a repo the hourly check hides would keep a previously published page until the 6-hourly
+ * metadata sync). Only rows whose verdict changed are written.
+ */
+export async function syncSpamVerdicts(db: Db, items: RepoMeta[]): Promise<number> {
+  const withVerdict = items.filter((m) => m.spam && !m.missing);
+  const existing = await loadExisting(db, withVerdict.map((m) => m.id));
+  const cols = ["is_spam", "spam_checked_at", "spam_score", "spam_reasons"] as const;
+  const updates: Statement[] = [];
+  for (const m of withVerdict) {
+    const ex = existing.get(m.id);
+    if (!ex) continue;
+    const next = rowValues({ meta: m, gains: { today: 0, week: 0, month: 0 } });
+    const changed = cols.filter((c) => (ex[c] ?? null) !== (next[c] ?? null));
+    // A re-check that only moves spam_checked_at isn't worth a row write.
+    if (!changed.some((c) => c !== "spam_checked_at")) continue;
+    updates.push({
+      sql: `UPDATE repos SET ${cols.map((c) => `${c} = ?`).join(", ")} WHERE id = ?`,
+      params: [...cols.map((c) => next[c]), m.id],
+    });
+  }
+  await db.batch(updates);
+  return updates.length;
 }

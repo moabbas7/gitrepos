@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { evaluateStargazers, verdictIsFresh, type StargazerSample } from "../jobs/lib/spam";
+import { evaluateStargazers, verdictFromSignals, verdictIsFresh, type StargazerSample } from "../jobs/lib/spam";
 import { NOW } from "./helpers";
+import { signals } from "./spam-signals";
 
 const DAY = 86_400_000;
 function sample(young: number, old: number): StargazerSample[] {
@@ -44,10 +45,15 @@ describe("spam guard", () => {
   });
 
   it("reuses verdicts for 7 days", () => {
-    const v = evaluateStargazers(sample(0, 30), new Date(NOW.getTime() - 6 * DAY));
+    const v = verdictFromSignals(signals(), new Date(NOW.getTime() - 6 * DAY));
     expect(verdictIsFresh(v, NOW)).toBe(true);
-    const old = evaluateStargazers(sample(0, 30), new Date(NOW.getTime() - 8 * DAY));
+    const old = verdictFromSignals(signals(), new Date(NOW.getTime() - 8 * DAY));
     expect(verdictIsFresh(old, NOW)).toBe(false);
     expect(verdictIsFresh(undefined, NOW)).toBe(false);
+  });
+
+  it("re-checks verdicts from the old stargazer-only guard (no level)", () => {
+    const legacy = { ...evaluateStargazers(sample(0, 30), NOW) };
+    expect(verdictIsFresh(legacy, NOW)).toBe(false);
   });
 });

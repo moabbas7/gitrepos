@@ -80,7 +80,33 @@ Every job writes a row to `job_runs` with start, end, status, rows read and writ
 - **NEW badge:** created this calendar year.
 - **Excluded:**
   - archived, fork, empty or missing repos
-  - spam: more than 80% of a sample of 50 recent stargazers were accounts less than 7 days old when they starred
+  - spam and malware lures (score ≥ 6, below), and anything on the manual blocklist
+
+### Spam guard and blocklist
+
+GitHub no longer lists a repo's stargazers (the API returns nothing, even for big repos), so the original "young stargazers" check almost never has data. `jobs/lib/spam.ts` now scores signals GitHub still exposes, fetched with one small GraphQL query per 5 repos:
+
+| Signal | Points |
+|---|---|
+| Owner account created < 1 day before the repo (< 30 days: +1) | +3 |
+| Owner has ≤ 2 public repos | +1 |
+| Releases whose assets are only executables or archives (`.exe .msi .scr .dll .bat .cmd .zip .rar .7z` …) | +2 |
+| ≥ 5 such releases within 7 days | +1 |
+| Lure keywords (crack, cheat, aimbot, injector, executor, keygen, mod menu, emulator, compatibility layer, free Robux …) **and** a spike (< 30 days old, > 300 stars/day) | +2 |
+| < 200 KB of code, > 500 stars **and** a release to download | +2 |
+| > 60% of the 30 newest fork owners (or stargazers, if GitHub returns them) are empty or brand-new accounts | +2 |
+
+- **hide ≥ 6:** excluded everywhere. **review 4–5:** still shown, listed in the run summary. A brand-new account's first project scores at most 4.
+- **When:** every hourly `rank` checks new entrants in the top 100 of the all-language lists (≤ 150 per run), so a lure can't sit at #1 until the next metadata refresh. `refresh-metadata` re-checks the top 300 movers. Verdicts are reused for 7 days.
+- **Evidence:** `repos.spam_score` and `repos.spam_reasons` (JSON), plus a table in the Actions run summary.
+- `trustno1-coder/VIctory-NVIDIA` (#1 on 2026-11-29: owner created 66 s before the repo, 10 exe-only releases in 4 days, "compatibility layer" with 2,000+ stars/day) scores 9. `tests/spam-score.test.ts` checks this against the real API response.
+
+**Hide a repo (manual blocklist, `repo_blocklist`):**
+
+- **Actions → hide-repo → Run workflow** (repo, action, reason), or `gh workflow run hide-repo.yml -f repo=owner/name -f reason="malware lure"`. It writes the blocklist, then starts a deploy-only `hourly` run (no ingest/rank), so the site changes in about 5–8 minutes.
+- Locally: `npm run hide -- owner/name --reason "…"`, `npm run allow -- owner/name` (keeps a spam-guard false positive visible), `npm run unhide -- owner/name`, `npx tsx scripts/moderate.ts list`. These use the remote D1 when the Cloudflare env vars are set.
+- A hidden repo leaves the lists, its page, search, sitemaps, badges, OG images, exports and digests at the next build (`build-snapshot` filters stored rankings too, so no re-rank is needed). Its URL shows the 404 page without a link to GitHub: `/hidden.json` holds truncated SHA-256 hashes of hidden names, not the names.
+- One place decides what "hidden" means: `lib/site-data/hidden.ts` (`VISIBLE_REPO_SQL`, `filterHidden`).
 
 ---
 
@@ -282,7 +308,8 @@ npm run typecheck
 The tests cover:
 - the GH Archive parser
 - ranking: all lists, ties, the Rising band, the New window, the HOT percentile, exclusions, the payload size guard
-- the spam guard
+- the spam guard: every signal, levels, false-positive cases, and VIctory-NVIDIA's real signals scoring "hide"
+- moderation: blocklist/allow by name and id, the snapshot filter, `/hidden.json`, CLI parsing, verdict sync from `rank`
 - star-history gains and the daily rollup
 - rollup/prune: file retention, D1 retention, the budget guard blocking deletes, stale-repo pruning that keeps ranked repos, topics
 - write-minimal repo sync

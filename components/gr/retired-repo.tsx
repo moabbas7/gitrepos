@@ -10,13 +10,40 @@ export function parseRepoPath(pathname: string): { owner: string; name: string }
   return m ? { owner: decodeURIComponent(m[1]), name: decodeURIComponent(m[2]) } : null;
 }
 
+/** Same as hiddenHash() in lib/site-data/hidden.ts: 16 hex chars of SHA-256(lower-cased full name). */
+async function hashName(fullName: string): Promise<string> {
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(fullName.toLowerCase()));
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 16);
+}
+
+type State = { kind: "none" } | { kind: "retired"; owner: string; name: string } | { kind: "removed" };
+
 export function RetiredRepo() {
-  const [repo, setRepo] = useState<{ owner: string; name: string } | null>(null);
+  const [state, setState] = useState<State>({ kind: "none" });
   useEffect(() => {
-    // Reads the URL after hydration (the 404 page is prerendered once for every path).
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setRepo(parseRepoPath(window.location.pathname));
+    // Reads the URL after hydration (the 404 page is prerendered once for every path). Hidden
+    // (spam / malware) repos are never linked: the link only appears once /hidden.json says the
+    // repo isn't on it, and not at all if that check fails.
+    const repo = parseRepoPath(window.location.pathname);
+    if (!repo) return;
+    let live = true;
+    Promise.all([fetch("/hidden.json").then((r) => (r.ok ? (r.json() as Promise<{ h?: string[] }>) : Promise.reject())), hashName(`${repo.owner}/${repo.name}`)])
+      .then(([list, h]) => live && setState((list.h ?? []).includes(h) ? { kind: "removed" } : { kind: "retired", ...repo }))
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
   }, []);
+  if (state.kind === "removed") {
+    return (
+      <div className="min-h-[136px]">
+        <div className="gr-glass rounded-2xl p-5">
+          <p className="text-[15px] leading-relaxed text-fg/64">This repository was removed from GitRepos.</p>
+        </div>
+      </div>
+    );
+  }
+  const repo = state.kind === "retired" ? state : null;
   return (
     <div className="min-h-[136px]">
       {repo && (

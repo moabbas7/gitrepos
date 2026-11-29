@@ -3,6 +3,7 @@
  * Touches only repos, repo_daily, rankings, topics and digests. No writes, no commerce tables.
  * (Replaces Supabase "public read" RLS: everything else lives in lib/db/server-only.ts.)
  */
+import { hiddenSet, VISIBLE_REPO_SQL, type HiddenSet } from "@/lib/site-data/hidden";
 import type { ListType, RankPeriod, RepoCardData } from "@/lib/types";
 import { inClauseChunks, placeholders } from "./limits";
 import type { Db } from "./types";
@@ -127,7 +128,7 @@ export async function getRepoByFullName(db: Db, owner: string, name: string): Pr
 /** Repos to prerender, best first (capped by MAX_PREBUILT_REPOS at build). Excludes spam. */
 export async function listPublishedRepos(db: Db, limit: number): Promise<RepoRow[]> {
   return db.all<RepoRow>(
-    `SELECT ${PUBLIC_REPO_COLUMNS} FROM repos WHERE is_spam = 0
+    `SELECT ${PUBLIC_REPO_COLUMNS} FROM repos WHERE ${VISIBLE_REPO_SQL}
      ORDER BY gained_7d DESC, stars DESC LIMIT ?`,
     [limit],
   );
@@ -193,7 +194,7 @@ export async function listDigests(db: Db): Promise<Digest[]> {
 }
 
 export async function countPublishedRepos(db: Db): Promise<number> {
-  const r = await db.first<{ n: number }>("SELECT COUNT(*) AS n FROM repos WHERE is_spam = 0");
+  const r = await db.first<{ n: number }>(`SELECT COUNT(*) AS n FROM repos WHERE ${VISIBLE_REPO_SQL}`);
   return r?.n ?? 0;
 }
 
@@ -209,11 +210,34 @@ export interface PageCandidateRow {
   stars: number;
 }
 
-/** Lean rows for every non-spam repo; the build picks which get pages (lib/site-data/select-pages). */
+/** Lean rows for every visible (not spam, not blocklisted) repo; the build picks which get pages (lib/site-data/select-pages). */
 export async function listPageCandidates(db: Db): Promise<PageCandidateRow[]> {
   return db.all<PageCandidateRow>(
-    "SELECT id, first_published_at, gained_30d, gained_7d, stars FROM repos WHERE is_spam = 0",
+    `SELECT id, first_published_at, gained_30d, gained_7d, stars FROM repos WHERE ${VISIBLE_REPO_SQL}`,
   );
+}
+
+/**
+ * Every hidden repo (spam-flagged or blocklisted) by id and lower-cased full name. Blocklist
+ * entries without a known id still match by name.
+ */
+export async function listHidden(db: Db): Promise<HiddenSet> {
+  const rows = await db.all<{ id: number | null; full_name: string | null }>(
+    `SELECT id, full_name FROM repos WHERE NOT (${VISIBLE_REPO_SQL})
+     UNION SELECT repo_id AS id, full_name FROM repo_blocklist WHERE action = 'hide'`,
+  );
+  return hiddenSet(rows);
+}
+
+/**
+ * Manual moderation only (spam verdicts live in the pipeline's metadata cache): repos hidden by
+ * hand, and repos allowed despite the spam guard.
+ */
+export async function listModeration(db: Db): Promise<{ hidden: HiddenSet; allowed: HiddenSet }> {
+  const rows = await db.all<{ id: number | null; full_name: string; action: "hide" | "allow" }>(
+    "SELECT repo_id AS id, full_name, action FROM repo_blocklist",
+  );
+  return { hidden: hiddenSet(rows.filter((r) => r.action === "hide")), allowed: hiddenSet(rows.filter((r) => r.action === "allow")) };
 }
 
 /** Full public rows for the given ids (chunked to D1's 100-parameter limit). */

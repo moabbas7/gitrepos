@@ -7,6 +7,7 @@
  *  - Identifies itself with a descriptive User-Agent.
  */
 import { config } from "./config";
+import type { SpamSignals } from "./spam";
 import type { RepoMeta } from "./types";
 
 const GQL_URL = "https://api.github.com/graphql";
@@ -183,40 +184,60 @@ export class GitHub {
     }
   }
 
-  /** Newest stargazers with account creation dates, for the spam guard. 10 repos per query. */
-  async stargazerSamples(
-    refs: { id: number; fullName: string }[],
-    sampleSize = 50,
-    batchSize = 10,
-  ): Promise<Map<number, { starredAt: string; userCreatedAt: string }[]>> {
-    const out = new Map<number, { starredAt: string; userCreatedAt: string }[]>();
-    for (let i = 0; i < refs.length; i += batchSize) {
-      const chunk = refs.slice(i, i + batchSize);
-      const vars: Record<string, string | number> = { n: sampleSize };
-      const decl: string[] = ["$n: Int!"];
-      const fields = chunk
-        .map((r, j) => {
-          const [owner, name] = r.fullName.split("/");
-          vars[`o${j}`] = owner;
-          vars[`r${j}`] = name;
-          decl.push(`$o${j}: String!`, `$r${j}: String!`);
-          return `s${j}: repository(owner: $o${j}, name: $r${j}) {
-            stargazers(first: $n, orderBy: { field: STARRED_AT, direction: DESC }) {
-              edges { starredAt node { createdAt } }
-            }
-          }`;
-        })
-        .join("\n");
-      const res = await this.graphql<Record<string, { stargazers: { edges: { starredAt: string; node: { createdAt: string } }[] } } | null>>(
-        `query(${decl.join(", ")}) { rateLimit { cost remaining resetAt } ${fields} }`,
-        vars,
-      );
-      chunk.forEach((r, j) => {
-        const s = res.data?.[`s${j}`];
-        if (s) out.set(r.id, s.stargazers.edges.map((e) => ({ starredAt: e.starredAt, userCreatedAt: e.node.createdAt })));
-      });
-    }
+  /**
+   * Spam-guard signals (jobs/lib/spam.ts) for a few repos per query: owner account age and repo
+   * count, code size, the 10 newest releases with asset names, the 30 newest forks with their
+   * owners, and the newest stargazers (GitHub currently returns none, but the check stays).
+   * About 1 point per query. On a persistent timeout the batch is split.
+   */
+  async spamSignals(refs: { id: number; fullName: string }[], batchSize = 5): Promise<Map<number, SpamSignals>> {
+    const out = new Map<number, SpamSignals>();
+    for (let i = 0; i < refs.length; i += batchSize) await this.spamSignalBatch(refs.slice(i, i + batchSize), out);
     return out;
+  }
+
+  private async spamSignalBatch(chunk: { id: number; fullName: string }[], out: Map<number, SpamSignals>): Promise<void> {
+    const vars: Record<string, string> = {};
+    const decl: string[] = [];
+    const fields = chunk
+      .map((r, j) => {
+        const [owner, name] = r.fullName.split("/");
+        vars[`o${j}`] = owner;
+        vars[`n${j}`] = name;
+        decl.push(`$o${j}: String!`, `$n${j}: String!`);
+        return `s${j}: repository(owner: $o${j}, name: $n${j}) { ...S }`;
+      })
+      .join("\n");
+    const query = `query(${decl.join(", ")}) {
+      rateLimit { cost remaining resetAt }
+      ${fields}
+    }
+    fragment S on Repository {
+      databaseId name description stargazerCount createdAt diskUsage
+      repositoryTopics(first: 8) { nodes { topic { name } } }
+      owner { __typename ... on User { createdAt repositories(privacy: PUBLIC) { totalCount } } ... on Organization { createdAt } }
+      releases(first: 10, orderBy: { field: CREATED_AT, direction: DESC }) { nodes { createdAt releaseAssets(first: 10) { nodes { name } } } }
+      forks(first: 30, orderBy: { field: CREATED_AT, direction: DESC }) {
+        nodes { createdAt owner { ... on User { createdAt repositories { totalCount } followers { totalCount } } ... on Organization { createdAt } } }
+      }
+      stargazers(first: 20, orderBy: { field: STARRED_AT, direction: DESC }) { edges { starredAt node { createdAt } } }
+    }`;
+    let res;
+    try {
+      res = await this.graphql<Record<string, RawSpamRepo | null>>(query, vars);
+    } catch (e) {
+      if (e instanceof GraphQLTimeoutError && chunk.length > 1) {
+        const mid = Math.ceil(chunk.length / 2);
+        await this.spamSignalBatch(chunk.slice(0, mid), out);
+        await this.spamSignalBatch(chunk.slice(mid), out);
+        return;
+      }
+      throw e;
+    }
+    chunk.forEach((r, j) => {
+      const raw = res.data?.[`s${j}`];
+      if (raw && raw.databaseId === r.id) out.set(r.id, mapSpamSignals(raw));
+    });
   }
 
   /** Raw README text (any filename) via REST; null if none. */
@@ -281,6 +302,47 @@ export interface RawRepo {
   isFork: boolean;
   isEmpty: boolean;
   isPrivate: boolean;
+}
+
+export interface RawSpamRepo {
+  databaseId: number;
+  name: string;
+  description: string | null;
+  stargazerCount: number;
+  createdAt: string;
+  diskUsage: number | null;
+  repositoryTopics: { nodes: { topic: { name: string } }[] };
+  owner: { __typename: "User" | "Organization" | string; createdAt?: string; repositories?: { totalCount: number } };
+  releases: { nodes: { createdAt: string; releaseAssets: { nodes: { name: string }[] } }[] };
+  forks: {
+    nodes: {
+      createdAt: string;
+      owner: { createdAt?: string; repositories?: { totalCount: number }; followers?: { totalCount: number } } | null;
+    }[];
+  };
+  stargazers: { edges: { starredAt: string; node: { createdAt: string } }[] };
+}
+
+export function mapSpamSignals(r: RawSpamRepo): SpamSignals {
+  return {
+    name: r.name,
+    description: r.description,
+    topics: r.repositoryTopics.nodes.map((n) => n.topic.name),
+    stars: r.stargazerCount,
+    createdAt: r.createdAt,
+    ownerCreatedAt: r.owner.createdAt ?? null,
+    ownerRepos: r.owner.__typename === "User" ? (r.owner.repositories?.totalCount ?? null) : null,
+    diskUsageKb: r.diskUsage ?? null,
+    releases: r.releases.nodes.map((n) => ({ createdAt: n.createdAt, assets: n.releaseAssets.nodes.map((a) => a.name) })),
+    forkOwners: r.forks.nodes.map((f) => ({
+      forkedAt: f.createdAt,
+      ownerCreatedAt: f.owner?.createdAt ?? null,
+      // Organizations (no repo/follower counts here) are never "empty" accounts.
+      ownerRepos: f.owner?.repositories?.totalCount ?? 99,
+      ownerFollowers: f.owner?.followers?.totalCount ?? 99,
+    })),
+    stargazers: r.stargazers.edges.map((e) => ({ starredAt: e.starredAt, userCreatedAt: e.node.createdAt })),
+  };
 }
 
 export interface RawSearchRepo {

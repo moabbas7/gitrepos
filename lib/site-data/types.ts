@@ -64,6 +64,11 @@ export interface SiteSnapshot {
   digests: Digest[];
   history: Record<string, HistoryPoint[]>;
   dailyExports: DailyExport[];
+  /**
+   * Truncated SHA-256 of each hidden repo's lower-cased full name: the 404 page must not link a
+   * hidden (spam/malware) repo on GitHub, and the list shouldn't advertise their names.
+   */
+  hiddenHashes?: string[];
 }
 
 export const EMPTY_SNAPSHOT: SiteSnapshot = {
