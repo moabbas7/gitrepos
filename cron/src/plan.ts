@@ -141,3 +141,40 @@ export function toRunInfo(r: {
     title: r.display_title,
   };
 }
+
+export interface SiteStatusResult {
+  rankedAt: string | null;
+  ageMs: number | null;
+  /** Why the status couldn't be read (shown on /health), null when it was. */
+  error: string | null;
+}
+
+/**
+ * Reads the site's /status.json (written by scripts/emit-static.tsx: { rankedAt, builtAt,
+ * trackingSince }). Never throws; every failure comes back as `error` so /health can say why.
+ */
+export async function readSiteStatus(fetchImpl: typeof fetch, siteUrl: string, now: Date, userAgent: string): Promise<SiteStatusResult> {
+  const fail = (error: string): SiteStatusResult => ({ rankedAt: null, ageMs: null, error });
+  let res: Response;
+  try {
+    // Cache-busting query: the edge must never hand us an old copy.
+    res = await fetchImpl(`${siteUrl.replace(/\/$/, "")}/status.json?t=${now.getTime()}`, {
+      headers: { "User-Agent": userAgent, Accept: "application/json" },
+      cache: "no-store",
+    });
+  } catch (e) {
+    return fail(`fetch failed: ${String((e as Error)?.message ?? e)}`);
+  }
+  const body = await res.text().catch(() => "");
+  if (!res.ok) return fail(`HTTP ${res.status}: ${body.replace(/\s+/g, " ").slice(0, 120)}`);
+  let parsed: { rankedAt?: unknown };
+  try {
+    parsed = JSON.parse(body) as { rankedAt?: unknown };
+  } catch {
+    return fail(`not JSON (${res.headers.get("content-type") ?? "no content-type"}): ${body.replace(/\s+/g, " ").slice(0, 120)}`);
+  }
+  if (typeof parsed.rankedAt !== "string") return fail("status.json has no rankedAt");
+  const t = Date.parse(parsed.rankedAt);
+  if (!Number.isFinite(t)) return fail(`bad rankedAt: ${parsed.rankedAt}`);
+  return { rankedAt: parsed.rankedAt, ageMs: now.getTime() - t, error: null };
+}

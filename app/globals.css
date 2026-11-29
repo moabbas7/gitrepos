@@ -172,24 +172,22 @@
     background-clip: text;
     color: transparent;
   }
-  /* Sheen band translated across the word; overlay blend only brightens the (non-black) glyphs. */
+  /*
+   * Sheen: a second background layer on the word itself, under the same background-clip: text,
+   * so it can only ever show inside the letters. (It used to be a blended ::after overlay, which
+   * Chrome painted as a grey box behind the word.) Only background-position animates.
+   */
   .gr-shimmer {
-    position: relative;
-    display: inline-block;
-    overflow: hidden;
+    display: inline-block; /* one box: the gradient and sheen span the whole phrase */
     vertical-align: bottom;
-    padding-bottom: 0.08em; /* keep descenders inside the clip */
-  }
-  .gr-shimmer::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    width: 40%;
-    background: linear-gradient(100deg, transparent 0%, rgb(250 250 250 / 0.75) 50%, transparent 100%);
-    mix-blend-mode: overlay;
-    transform: translateX(-120%);
+    background-image: linear-gradient(100deg, transparent 42%, rgb(250 250 250 / 0.55) 50%, transparent 58%), var(--gr-grad);
+    background-size: 300% 100%, 100% 100%;
+    background-repeat: no-repeat;
+    background-position: 100% 0, 0 0;
+    -webkit-background-clip: text;
+    background-clip: text;
+    padding-bottom: 0.08em; /* the gradient covers descenders */
     animation: gr-sheen 5.5s var(--gr-ease) 1.6s infinite;
-    pointer-events: none;
   }
 
   /* ---------- gradient rings (masked 1px border) ---------- */
@@ -434,12 +432,13 @@
 }
 
 @keyframes gr-sheen {
+  /* the sheen layer is 3x the word's width: 100% puts the band left of the word, 0% right of it */
   0% {
-    transform: translateX(-120%);
+    background-position: 100% 0, 0 0;
   }
   45%,
   100% {
-    transform: translateX(320%);
+    background-position: 0% 0, 0 0;
   }
 }
 @keyframes gr-spin {
@@ -505,7 +504,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .gr-shimmer::after,
+  .gr-shimmer,
   .gr-ring-spin::before,
   .gr-aurora > span,
   .gr-live-dot::after,

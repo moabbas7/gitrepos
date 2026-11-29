@@ -12,7 +12,7 @@
  *  - GET /health: token status, site data age, recent dispatch log (JSON).
  * Secret: GITHUB_DISPATCH_TOKEN (fine-grained PAT: moabbas7/gitrepos only, Actions read+write).
  */
-import { plan, toRunInfo, WORKFLOWS, type RunInfo } from "./plan.ts";
+import { plan, readSiteStatus, toRunInfo, WORKFLOWS, type RunInfo, type SiteStatusResult } from "./plan.ts";
 
 export interface Env {
   DB: D1Database;
@@ -49,17 +49,9 @@ async function logRow(env: Env, now: Date, workflow: string, action: "dispatched
   }
 }
 
-/** Data age from the site's /status.json (null when it can't be read). */
-export async function siteStatus(env: Env, now: Date): Promise<{ rankedAt: string | null; ageMs: number | null }> {
-  try {
-    const res = await fetch(`${env.SITE_URL}/status.json?t=${now.getTime()}`, { headers: { "User-Agent": UA }, cf: { cacheTtl: 0 } } as RequestInit);
-    if (!res.ok) return { rankedAt: null, ageMs: null };
-    const s = (await res.json()) as { rankedAt?: string | null };
-    const t = s.rankedAt ? Date.parse(s.rankedAt) : NaN;
-    return { rankedAt: s.rankedAt ?? null, ageMs: Number.isFinite(t) ? now.getTime() - t : null };
-  } catch {
-    return { rankedAt: null, ageMs: null };
-  }
+/** Data age from the site's /status.json (see readSiteStatus in plan.ts). */
+export function siteStatus(env: Env, now: Date): Promise<SiteStatusResult> {
+  return readSiteStatus(fetch, env.SITE_URL, now, UA);
 }
 
 async function recentRuns(env: Env, now: Date): Promise<RunInfo[]> {
@@ -80,6 +72,7 @@ export async function tick(env: Env, now: Date): Promise<void> {
     return;
   }
   const [runs, status] = await Promise.all([recentRuns(env, now), siteStatus(env, now)]);
+  if (status.error) console.error(`site status unavailable: ${status.error}`);
   const stale = status.ageMs !== null && status.ageMs > STALE_AFTER_MS;
   if (stale && firstTickOfHour) {
     await logRow(env, now, "-", "stale", `site data is ${Math.round(status.ageMs! / 60_000)} min old (rankedAt ${status.rankedAt})`);
@@ -122,7 +115,12 @@ async function health(env: Env): Promise<Response> {
     repo: env.REPO,
     workflows: WORKFLOWS,
     lastDispatch,
-    site: { url: env.SITE_URL, rankedAt: status.rankedAt, dataAgeMinutes: status.ageMs === null ? null : Math.round(status.ageMs / 60_000) },
+    site: {
+      url: env.SITE_URL,
+      rankedAt: status.rankedAt,
+      dataAgeMinutes: status.ageMs === null ? null : Math.round(status.ageMs / 60_000),
+      error: status.error,
+    },
     recent: logError ?? log,
   };
   return new Response(JSON.stringify(body, null, 2), { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
