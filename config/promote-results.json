@@ -1,0 +1,6 @@
+{
+  "$comment": "Recent averages shown in the Results section on /promote. Leave a number null to hide it; the section is hidden while every number is null. engagementRate is a percentage (e.g. 6.5). updated is shown as-is (e.g. \"November 2026\"). Picked up by the next hourly build.",
+  "updated": null,
+  "story": { "views": null, "reach": null, "engagementRate": null },
+  "reel": { "views": null, "reach": null, "engagementRate": null }
+}

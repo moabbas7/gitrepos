@@ -3,7 +3,7 @@ import Link from "next/link";
 import { InstagramIcon } from "@/components/gr/brand-icons";
 import { Container } from "@/components/gr/container";
 import { PageHero } from "@/components/gr/page-hero";
-import { Placeholder, Prose } from "@/components/gr/prose";
+import { Prose } from "@/components/gr/prose";
 import { INSTAGRAM_HANDLE, INSTAGRAM_URL } from "@/lib/site";
 import { STATIC_COPY } from "@/lib/site-data/copy";
 import { pageMetadata, pageOgPath } from "@/lib/site-data/seo";
@@ -57,9 +57,8 @@ export default function Page() {
           </ul>
           <h2>Contact</h2>
           <p>
-            Questions, corrections, or want a repository removed? Email <Placeholder>contact email</Placeholder> or send a DM to{" "}
-            <a href={INSTAGRAM_URL}>@{INSTAGRAM_HANDLE}</a>. GitRepos is run by <Placeholder>operator name</Placeholder>,{" "}
-            <Placeholder>country</Placeholder>.
+            Questions, corrections, or want a repository removed? DM <a href={INSTAGRAM_URL}>@{INSTAGRAM_HANDLE}</a> on Instagram. Want to
+            promote your own project? See <Link href="/promote">Promote</Link>.
           </p>
           <p className="text-[13px] text-fg/50">GitRepos is independent and not affiliated with GitHub, Inc.</p>
         </Prose>

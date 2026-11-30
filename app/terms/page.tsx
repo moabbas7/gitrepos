@@ -2,7 +2,8 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { Container } from "@/components/gr/container";
 import { PageHero } from "@/components/gr/page-hero";
-import { Placeholder, Prose } from "@/components/gr/prose";
+import { Prose } from "@/components/gr/prose";
+import { INSTAGRAM_HANDLE, INSTAGRAM_URL } from "@/lib/site";
 import { STATIC_COPY } from "@/lib/site-data/copy";
 import { pageMetadata, pageOgPath } from "@/lib/site-data/seo";
 
@@ -10,7 +11,7 @@ export const dynamic = "force-static";
 
 const copy = STATIC_COPY.terms;
 export const metadata: Metadata = pageMetadata({ title: copy.title, description: copy.description, path: "/terms", og: pageOgPath(copy.ogKey) });
-const UPDATED = "2026-11-27";
+const UPDATED = "2026-11-30";
 
 export default function Page() {
   return (
@@ -27,8 +28,8 @@ export default function Page() {
       <Container>
         <Prose>
           <p>
-            These terms apply to GitRepos, operated by <Placeholder>operator name</Placeholder>, <Placeholder>country</Placeholder>. By using the site
-            you agree to them.
+            These terms apply to GitRepos and its Instagram account <a href={INSTAGRAM_URL}>@{INSTAGRAM_HANDLE}</a>. By using the site or booking
+            a promotion you agree to them.
           </p>
           <h2>The service</h2>
           <p>
@@ -57,14 +58,52 @@ export default function Page() {
             Don&apos;t try to disrupt the site, scrape it in a way that degrades it (use the <Link href="/data">data exports</Link> instead), or
             misrepresent our rankings.
           </p>
+          <h2 id="promotions">Promotions</h2>
+          <p>
+            You can book an Instagram Story, an Instagram Reel or the website sponsor slot on <Link href="/promote">Promote</Link>. These rules
+            apply:
+          </p>
+          <ul>
+            <li>
+              <strong>Approval.</strong> Every booking is reviewed by hand. We may accept or decline any repository or link at our discretion, without
+              giving a reason.
+            </li>
+            <li>
+              <strong>Content rules.</strong> We don&apos;t promote malware or code that harms users, cracks or piracy, cheats or hacks, scams,
+              phishing or token sales, adult content, or hateful or harassing content. We may remove a promotion, including a live one, that breaks
+              these rules.
+            </li>
+            <li>
+              <strong>Payment.</strong> We confirm your slot by DM first; you only pay once we&apos;ve approved your repo.
+            </li>
+            <li>
+              <strong>Refunds.</strong> If we can&apos;t post your promotion after you&apos;ve paid, you get a full refund. Once a promotion is live
+              it isn&apos;t refundable.
+            </li>
+            <li>
+              <strong>No guarantees.</strong> We don&apos;t guarantee views, reach, clicks, stars or any other result. Any numbers we show are past
+              averages.
+            </li>
+            <li>
+              <strong>Our style.</strong> We make Stories and Reels in our own style and don&apos;t send drafts for approval. Paid posts are labelled as
+              paid, and sponsor cards as &ldquo;Sponsored&rdquo;.
+            </li>
+            <li>
+              <strong>Rankings.</strong> Paying never changes a repository&apos;s position in our rankings.
+            </li>
+            <li>
+              <strong>Sponsor slot.</strong> The website sponsor card runs for the agreed 7 days. It appears from the first hourly site update on the
+              start date (UTC) and is removed after the end date.
+            </li>
+          </ul>
           <h2>Removal requests</h2>
           <p>
-            Repository owners can ask us to remove their repository&apos;s page by emailing <Placeholder>contact email</Placeholder>.
+            Repository owners can ask us to remove their repository&apos;s page: DM <a href={INSTAGRAM_URL}>@{INSTAGRAM_HANDLE}</a> on Instagram.
           </p>
           <h2>Liability</h2>
           <p>
             To the extent the law allows, we&apos;re not liable for any loss arising from your use of the site. Nothing in these terms limits rights
-            you have under the law of <Placeholder>country</Placeholder> that can&apos;t be limited.
+            you have under applicable law that can&apos;t be limited.
           </p>
           <h2>Changes</h2>
           <p>We may update these terms and will change the date at the top when we do.</p>

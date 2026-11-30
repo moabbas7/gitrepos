@@ -4,7 +4,7 @@ Trending GitHub repositories, updated every hour. It's the website for the [@git
 
 Everything runs on free tiers that don't need a credit card: **Cloudflare Workers + D1**, **GitHub Actions**, a **`data` branch** in this repo, and the **Gemini** free tier.
 
-> Status: prompt 2 of 3 (public site + SEO). Promote page, payments, admin and Instagram come in prompt 3.
+> Status: public site + SEO, plus a launch version of `/promote` (booking by Instagram DM, no checkout). Payments, the Instagram API and admin come later.
 
 ---
 
@@ -197,6 +197,15 @@ Every public page is prerendered from `.data/site.json` at build time. Pages nev
 
     At 5,000 repos that's roughly 1.1 GB per build (was about 2 GB), of which only the changed pages upload. With identical data only `status.json` and `data/latest.*` differ. A repo page also changes when one of its six "similar repositories" gains stars, which accounts for most of the 181 changed repo pages.
   - **Checks:** CI's `build-realistic` rebuilds from the same data and fails if anything but `status.json` changes. Each hourly deploy writes the size, files per repo and changed-file count to the job summary.
+
+## Promote (launch version)
+
+`/promote` sells an Instagram Story ($2.99), an Instagram Reel ($5) and the website sidebar sponsor slot ($39 / 7 days). There is no backend: the page is prerendered like every other page.
+
+- **Booking:** the visitor picks a package and pastes a link. The browser checks it (`lib/promote/booking.ts`): a GitHub repo must parse, must not be in `/hidden.json` (blocklist + spam, the same file the 404 page uses), and must exist, be public and not be empty according to GitHub's public API. If GitHub rate-limits the visitor, booking still works and the DM says the repo is unverified. The page then shows a short message with **Copy message** and **Book on Instagram** (`https://ig.me/m/gitrepos.si`). We confirm by DM, and the visitor pays only after approval.
+- **`config/sponsors.json`** (you edit): `{ id, name, url, text (≤ 90 chars), logo?, start, end }`, with `start`/`end` as `YYYY-MM-DD` (inclusive, UTC). The sponsor whose dates include the build's day is shown at the top of the sidebar on the home page and every repo page, labelled "Sponsored" with `rel="sponsored nofollow noopener"`. Otherwise a "Your project here" card links to `/promote#sponsor`. Put logo files in `public/sponsors/` (or use an https URL). One sponsor shows at a time, and the earliest start wins.
+- **`config/promote-results.json`** (you edit): recent average views, reach and engagement rate for Stories and Reels. Numbers left `null` aren't shown, and the Results section stays hidden while all of them are `null`.
+- Both files are read at build time, so a commit to `main` goes live with the next hourly build. `npm test` validates them.
 
 ## Free-tier budget
 

@@ -26,6 +26,7 @@ const GROUPS: { title: string; links: { href: string; label: string }[] }[] = [
   {
     title: "About",
     links: [
+      { href: "/promote", label: "Promote your repo" },
       { href: "/about", label: "About" },
       { href: "/methodology", label: "Methodology" },
       { href: "/privacy", label: "Privacy" },

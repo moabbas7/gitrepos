@@ -92,6 +92,15 @@ export const STATIC_COPY = {
     lead: "Daily rankings as JSON and CSV. Free to reuse.",
     ogKey: "data",
   },
+  promote: {
+    title: "Promote your GitHub repo on Instagram",
+    description:
+      "Promote your open-source project with an Instagram Story ($2.99) or Reel ($5) on @gitrepos.si. Book by DM; pay only once approved.",
+    eyebrow: "Promote",
+    headline: "Put your repo in front of developers",
+    lead: "Instagram Story $2.99 · Reel $5 · pay only once approved.",
+    ogKey: "promote",
+  },
   privacy: {
     title: "Privacy policy",
     description: "What GitRepos collects (very little), the cookieless analytics we use, and your choices.",

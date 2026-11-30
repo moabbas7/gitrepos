@@ -10,7 +10,7 @@ import { SpotlightCard } from "./spotlight";
 /**
  * Sponsor card shell: same glass frame + spotlight as RepoCard. Paid units are always labelled
  * "Sponsored" and use rel="sponsored nofollow". `accent` is accepted for compatibility (v2 has no
- * accent colours). Click tracking (/go/[id]) arrives in prompt 2.
+ * accent colours). Sponsors come from config/sponsors.json (lib/promote/config.ts).
  */
 export function SponsorCard({
   sponsor,
@@ -61,11 +61,12 @@ export function SponsorCard({
   );
 }
 
-/** Empty placement: dashed hairline frame inviting advertisers. */
-export function SponsorCardEmpty({ href = "/promote?tab=advertise", className }: { href?: string; className?: string }) {
+/** Empty placement: dashed hairline frame inviting makers to book the slot on /promote. */
+export function SponsorCardEmpty({ href = "/promote#sponsor", className }: { href?: string; className?: string }) {
   return (
     <Link
       href={href}
+      prefetch={false}
       className={cn(
         "group flex min-h-[92px] items-center gap-3 rounded-2xl border border-dashed border-fg/10 p-4 text-fg/50 transition-colors hover:border-fg/16 hover:bg-fg/3 hover:text-fg",
         className,
@@ -75,8 +76,10 @@ export function SponsorCardEmpty({ href = "/promote?tab=advertise", className }:
         <Plus className="size-4" aria-hidden />
       </span>
       <span>
-        <span className="block text-[15px] font-medium text-fg">Advertise here</span>
-        <span className="block text-sm">Put your product in front of developers</span>
+        <span className="block text-[15px] font-medium text-fg">Your project here</span>
+        <span className="block text-sm">
+          Sponsor this spot for 7 days · <span className="text-fg underline decoration-fg/28 underline-offset-4">Promote</span>
+        </span>
       </span>
     </Link>
   );

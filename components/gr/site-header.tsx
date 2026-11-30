@@ -13,6 +13,7 @@ export const NAV = [
   { href: "/languages", label: "Languages" },
   { href: "/topics", label: "Topics" },
   { href: "/digests", label: "Digests" },
+  { href: "/promote", label: "Promote" },
 ] as const;
 
 /** Sticky glass header: logo, nav, search (⌘K / tap), Instagram. Mobile nav is a no-JS <details>. */

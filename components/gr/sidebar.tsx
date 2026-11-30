@@ -6,7 +6,9 @@ import { digestLabel } from "@/lib/site-data/copy";
 import type { Site } from "@/lib/site-data/load";
 import { cn } from "@/lib/utils";
 import { AdSlot } from "./ad-slot";
+import { sponsorCard, sponsorForBuild } from "@/lib/promote/config";
 import { InstagramIcon } from "./brand-icons";
+import { SponsorCard, SponsorCardEmpty } from "./sponsor-card";
 
 function Card({ title, href, cta, children, className }: { title: string; href?: string; cta?: string; children: React.ReactNode; className?: string }) {
   return (
@@ -118,10 +120,20 @@ export function StatLine({ site }: { site: Site }) {
   );
 }
 
-/** Sidebar column: sponsor/ad slot (collapsed until AdSense), topics, languages, digest, Instagram. */
+/**
+ * The website sponsor slot (top of the sidebar on home and repo pages): the sponsor from
+ * config/sponsors.json whose dates include the build's day, else an invitation to /promote.
+ */
+export function SponsorSlot({ site }: { site: Site }) {
+  const sponsor = sponsorForBuild(site.snap.generatedAt);
+  return sponsor ? <SponsorCard sponsor={sponsorCard(sponsor)} /> : <SponsorCardEmpty />;
+}
+
+/** Sidebar column: sponsor slot, ad slot (collapsed until AdSense), topics, languages, digest, Instagram. */
 export function Sidebar({ site, adsEnabled }: { site: Site; adsEnabled: boolean }) {
   return (
     <aside className="space-y-4" aria-label="More to explore">
+      <SponsorSlot site={site} />
       <AdSlot kind="sidebar" reserve={adsEnabled} />
       <TopicsCard site={site} />
       <LanguagesCard site={site} />

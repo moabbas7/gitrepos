@@ -43,7 +43,7 @@ function write(path: string, body: string | Buffer) {
 }
 
 /** Static page paths that go in the sitemap (repo/landing pages are added from the snapshot). */
-export const STATIC_PATHS = ["/", "/rising", "/new", "/languages", "/topics", "/digests", "/methodology", "/about", "/data", "/privacy", "/terms"];
+export const STATIC_PATHS = ["/", "/rising", "/new", "/languages", "/topics", "/digests", "/methodology", "/about", "/promote", "/data", "/privacy", "/terms"];
 
 /**
  * lastmod is a date (YYYY-MM-DD), not the hourly build time: sitemaps then change at most once a

@@ -19,6 +19,7 @@ import { LiveDot } from "@/components/gr/live-dot";
 import { RepoList } from "@/components/gr/repo-list";
 import { RepoStarChart } from "@/components/gr/repo-star-chart";
 import { compactHistory } from "@/lib/history";
+import { SponsorSlot } from "@/components/gr/sidebar";
 import { StatTile } from "@/components/gr/stat-tile";
 import { compactNumber, groupedNumber } from "@/lib/format";
 import { ADS_ENABLED, SITE_URL } from "@/lib/site";
@@ -247,6 +248,7 @@ export default async function RepoPage({ params }: PageProps<"/repo/[owner]/[nam
         </div>
 
         <aside className="space-y-4" aria-label="Badge and links">
+          <SponsorSlot site={site} />
           <section className="gr-glass space-y-4 rounded-2xl p-5" aria-labelledby="badge">
             <h2 id="badge" className="gr-eyebrow">
               README badge

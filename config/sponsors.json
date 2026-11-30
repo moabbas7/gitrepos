@@ -1,0 +1,4 @@
+{
+  "$comment": "Website sidebar sponsors. One shows at a time (the earliest start wins), from start to end inclusive (UTC dates). Fields: id, name, url (https), text (max 90 chars), logo (optional: /sponsors/x.png in public/ or an https URL), start and end as YYYY-MM-DD. Picked up by the next hourly build.",
+  "sponsors": []
+}

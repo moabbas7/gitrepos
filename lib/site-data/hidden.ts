@@ -71,15 +71,7 @@ export function filterHidden(
   return { rankings, digests, dailyExports, removed };
 }
 
-/** Normalises `owner/name`, `https://github.com/owner/name(.git)(/…)` to lower-cased `owner/name`. */
-export function normalizeRepoRef(input: string): string | null {
-  const s = input.trim().replace(/^https?:\/\/(www\.)?github\.com\//i, "").replace(/^github\.com\//i, "");
-  const m = s.match(/^([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))\/([A-Za-z0-9._-]{1,100})(?:\.git)?(?:[/?#].*)?$/);
-  if (!m) return null;
-  const name = m[2].replace(/\.git$/i, "");
-  if (name === "." || name === "..") return null;
-  return `${m[1]}/${name}`.toLowerCase();
-}
+export { normalizeRepoRef } from "./repo-ref";
 
 /** 16 hex chars of SHA-256 over the lower-cased full name (same as the browser check in retired-repo.tsx). */
 export function hiddenHash(fullName: string): string {
