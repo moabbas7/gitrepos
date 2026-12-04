@@ -332,7 +332,7 @@ export async function emitStatic(
 
   // Freshness: pages never embed build/rank times (so unchanged pages stay byte-identical);
   // LiveDot reads this at view time, and the gitrepos-cron Worker checks it for staleness.
-  write("status.json", JSON.stringify({ rankedAt: site.snap.rankingsComputedAt, builtAt: site.snap.generatedAt, trackingSince: site.snap.trackingSince }));
+  write("status.json", JSON.stringify({ site: SITE_URL, rankedAt: site.snap.rankingsComputedAt, builtAt: site.snap.generatedAt, trackingSince: site.snap.trackingSince }));
 
   // Hidden repos (hashed): the 404 page checks this before linking a repo on GitHub.
   write("hidden.json", JSON.stringify({ h: site.snap.hiddenHashes ?? [] }));

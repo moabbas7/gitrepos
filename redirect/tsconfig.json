@@ -1,0 +1,17 @@
+{
+  // The redirect Worker. Separate from the Next.js project (excluded from ../tsconfig.json);
+  // checked by `npm run typecheck`. Runtime types come from the generated ../cloudflare-env.d.ts.
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022"],
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "verbatimModuleSyntax": true,
+    "erasableSyntaxOnly": true,
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "types": []
+  },
+  "include": ["src/**/*.ts", "../cloudflare-env.d.ts"]
+}

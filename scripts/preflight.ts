@@ -1,11 +1,12 @@
 /**
  * Pre-flight checks for CI (and local use):
  *   tsx scripts/preflight.ts            # jobs: secrets, D1 reachable, migrations applied
- *   tsx scripts/preflight.ts --deploy   # + wrangler binding matches, token can access Workers
+ *   tsx scripts/preflight.ts --deploy   # + wrangler binding matches, token can access Workers and
+ *                                       #   the Custom Domains' zones (site + redirect Worker)
  * Prints GitHub annotations + a step summary; exits 1 on any error.
  */
 import { appendFileSync } from "node:fs";
-import { checkCloudflareEnv, checkRemote, checkWranglerBinding, readWranglerConfig, type Issue } from "../jobs/lib/preflight";
+import { checkCloudflareEnv, checkRemote, checkWranglerBinding, readWranglerConfig, wranglerCustomDomains, type Issue } from "../jobs/lib/preflight";
 
 async function main() {
   const deploy = process.argv.includes("--deploy");
@@ -14,6 +15,7 @@ async function main() {
 
   if (mode === "remote" && !issues.some((i) => i.level === "error")) {
     issues.push(...checkWranglerBinding(readWranglerConfig(), env.D1_DATABASE_ID ?? ""));
+    const customDomains = ["wrangler.jsonc", "redirect/wrangler.jsonc"].flatMap((p) => wranglerCustomDomains(readWranglerConfig(p)));
     issues.push(
       ...(await checkRemote({
         accountId: env.CLOUDFLARE_ACCOUNT_ID!,
@@ -21,6 +23,7 @@ async function main() {
         databaseId: env.D1_DATABASE_ID!,
         deploy,
         githubToken: env.GITHUB_TOKEN,
+        customDomains,
       })),
     );
   }

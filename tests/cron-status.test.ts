@@ -8,7 +8,7 @@ import { readSiteStatus } from "../cron/src/plan";
 import { emitStatic } from "../scripts/emit-static";
 
 const NOW = new Date("2026-11-29T14:00:00Z");
-const SITE = "https://gitrepos.gitrepos.workers.dev";
+const SITE = "https://gitrepos.dpdns.org";
 
 function fakeFetch(respond: (url: string, init?: RequestInit) => Response | Promise<Response>) {
   const calls: { url: string; init?: RequestInit }[] = [];
@@ -28,6 +28,7 @@ describe("cron Worker: reading the site's /status.json", () => {
       const body = readFileSync(join(out, "status.json"), "utf8");
       const { f, calls } = fakeFetch(() => new Response(body, { headers: { "content-type": "application/json" } }));
       const r = await readSiteStatus(f, SITE, NOW, "ua");
+      expect(JSON.parse(body).site).toBe(SITE);
       expect(r).toEqual({ rankedAt: "2026-11-29T13:46:52Z", ageMs: 13 * 60_000 + 8_000, error: null });
       expect(calls[0].url).toBe(`${SITE}/status.json?t=${NOW.getTime()}`);
       expect(calls[0].init?.cache).toBe("no-store");
@@ -63,14 +64,16 @@ describe("cron Worker: reading the site's /status.json", () => {
     expect(await readSiteStatus(thrown.f, SITE, NOW, "ua")).toEqual({ rankedAt: null, ageMs: null, error: "fetch failed: network down" });
   });
 
-  it("the Worker config can reach another Worker's workers.dev URL", () => {
+  it("the Worker config reads the site on its canonical domain and can reach it", () => {
     // Cloudflare blocks Worker-to-Worker fetches on the same account (error 1042) unless this
     // flag sends them over the public internet. This was why /health showed rankedAt: null.
+    // The site is a Custom Domain on this account, so the flag is still needed.
     const cfg = JSON.parse(readFileSync("cron/wrangler.jsonc", "utf8").replace(/^\s*\/\/.*$/gm, "")) as {
       compatibility_flags?: string[];
       vars: { SITE_URL: string };
     };
     expect(cfg.compatibility_flags).toContain("global_fetch_strictly_public");
     expect(cfg.vars.SITE_URL).toBe(SITE);
+    expect(cfg.vars.SITE_URL).not.toMatch(/workers\.dev/);
   });
 });

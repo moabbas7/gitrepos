@@ -1,0 +1,13 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  // 301s the old site address and www to https://gitrepos.dpdns.org (see src/index.ts). Named
+  // "gitrepos" on purpose: that name owns gitrepos.gitrepos.workers.dev. The site is "gitrepos-site".
+  // Deployed by hourly.yml after the site deploy, once the new domain serves this build's /status.json.
+  "name": "gitrepos",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-20",
+  "workers_dev": true,
+  "preview_urls": false,
+  "routes": [{ "pattern": "www.gitrepos.dpdns.org", "custom_domain": true }],
+  "observability": { "enabled": true, "head_sampling_rate": 0.1 }
+}

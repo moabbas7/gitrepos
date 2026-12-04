@@ -6,7 +6,9 @@ import {
   checkWranglerBinding,
   migrationFiles,
   pendingMigrations,
+  wranglerCustomDomains,
   wranglerD1Id,
+  zoneCandidates,
 } from "../jobs/lib/preflight";
 
 const ACC = "f0bf41490a3942b2235c6db790efe07f";
@@ -119,5 +121,59 @@ describe("checkRemote", () => {
       ["error", "workers"],
       ["warning", "github-token"],
     ]);
+  });
+
+  describe("Custom Domain zone access (deploy)", () => {
+    const domains = ["gitrepos.dpdns.org", "www.gitrepos.dpdns.org"];
+    const healthy = (url: string) => {
+      if (url.includes("tokens/verify")) return ok({ status: "active" });
+      if (url.includes("/d1/")) return ok([{ results: migrationFiles().map((name) => ({ name })) }]);
+      if (url.includes("/zones?name=gitrepos.dpdns.org&")) return ok([{ id: "z1", name: "gitrepos.dpdns.org" }]);
+      if (url.includes("/zones?")) return ok([]);
+      return ok([]); // workers/scripts, workers/routes, github
+    };
+
+    it("passes when the token sees the zone and its routes, probing each zone once", async () => {
+      const f = mockFetch(healthy);
+      expect(await checkRemote({ ...base, deploy: true, customDomains: domains, fetchImpl: f })).toEqual([]);
+      const urls = (f as unknown as { mock: { calls: [string][] } }).mock.calls.map((c) => c[0]);
+      expect(urls.filter((u) => u.endsWith("/zones/z1/workers/routes"))).toHaveLength(1);
+      expect(urls.some((u) => u.includes(`/zones?name=www.gitrepos.dpdns.org&account.id=${ACC}`))).toBe(true);
+    });
+
+    it("names the missing zone permission when the token can't see the zone", async () => {
+      const f = mockFetch((url) => (url.includes("/zones?") ? ok([]) : healthy(url)));
+      const issues = await checkRemote({ ...base, deploy: true, customDomains: ["gitrepos.dpdns.org"], fetchImpl: f });
+      expect(issues).toHaveLength(1);
+      expect(issues[0]).toMatchObject({ level: "error", check: "custom-domain" });
+      expect(issues[0].message).toMatch(/Zone → Workers Routes → Edit/);
+      expect(issues[0].message).toMatch(/Specific zone/);
+    });
+
+    it("names the missing routes permission when only the zone is visible", async () => {
+      const f = mockFetch((url) =>
+        url.includes("/workers/routes") ? { status: 403, body: { success: false, errors: [{ code: 10000, message: "Authentication error" }] } } : healthy(url),
+      );
+      const issues = await checkRemote({ ...base, deploy: true, customDomains: domains, fetchImpl: f });
+      expect(issues).toHaveLength(1);
+      expect(issues[0].message).toMatch(/add Zone → Workers Routes → Edit for zone gitrepos\.dpdns\.org/);
+    });
+
+    it("is skipped for non-deploy runs", async () => {
+      const f = mockFetch((url) => (url.includes("/zones") ? { status: 500, body: {} } : healthy(url)));
+      expect(await checkRemote({ ...base, deploy: false, customDomains: domains, fetchImpl: f })).toEqual([]);
+    });
+  });
+});
+
+describe("Custom Domain config", () => {
+  it("reads the Custom Domains from the real wrangler configs", () => {
+    expect(wranglerCustomDomains(readFileSync("wrangler.jsonc", "utf8"))).toEqual(["gitrepos.dpdns.org"]);
+    expect(wranglerCustomDomains(readFileSync("redirect/wrangler.jsonc", "utf8"))).toEqual(["www.gitrepos.dpdns.org"]);
+    expect(wranglerCustomDomains(readFileSync("cron/wrangler.jsonc", "utf8"))).toEqual([]);
+  });
+  it("lists candidate zones, most specific first", () => {
+    expect(zoneCandidates("www.gitrepos.dpdns.org")).toEqual(["www.gitrepos.dpdns.org", "gitrepos.dpdns.org", "dpdns.org"]);
+    expect(zoneCandidates("example.com")).toEqual(["example.com"]);
   });
 });

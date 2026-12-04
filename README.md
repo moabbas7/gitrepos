@@ -1,6 +1,6 @@
 # GitRepos
 
-Trending GitHub repositories, updated every hour. It's the website for the [@gitrepos.si](https://instagram.com/gitrepos.si) Instagram account.
+Trending GitHub repositories, updated every hour, at **<https://gitrepos.dpdns.org>**. It's the website for the [@gitrepos.si](https://instagram.com/gitrepos.si) Instagram account.
 
 Everything runs on free tiers that don't need a credit card: **Cloudflare Workers + D1**, **GitHub Actions**, a **`data` branch** in this repo, and the **Gemini** free tier.
 
@@ -26,6 +26,7 @@ Everything runs on free tiers that don't need a credit card: **Cloudflare Worker
                                   │
                                   ▼
                  Cloudflare Workers static assets: prerendered pages (free, unlimited requests)
+                 Worker "gitrepos-site" on https://gitrepos.dpdns.org
 ```
 
 - **GH Archive is used for discovery.** In 2026 GH Archive only carries a small sample of public events. An hour of data is about 3–8 MB, down from about 65 MB in mid-2025. Its WatchEvent counts show *which* repos are getting attention, but they aren't true star totals.
@@ -52,7 +53,7 @@ Everything runs on free tiers that don't need a credit card: **Cloudflare Worker
 |---|---|---|---|
 | `ingest-gharchive` | hourly :05 (Worker) | Stream the hour's file and count WatchEvents per repo into `raw/hourly/`. Catches up to 48h back | 0 |
 | `rank` | hourly, after ingest | Fresh stars for ~1,200 movers (GraphQL, 100/query), then Today/Week/Month × Trending/Rising/New, HOT = top 1%, spam guard. One row per list | ~6k |
-| build + deploy | hourly, after rank | `build-snapshot` → `build:static` → OpenNext build → asset check → deploy | a few (`first_published_at`) |
+| build + deploy | hourly, after rank | `build-snapshot` → `build:static` → OpenNext build → asset check → deploy → check the domain serves this build → deploy the redirect Worker | a few (`first_published_at`) |
 | `refresh-metadata` | 00:40, 06:40, 12:40, 18:40 (Worker) | Search discovery, GraphQL for the tracked set, spam guard (top 300), READMEs. Unchanged rows are skipped | ≤20k |
 | `snapshot` | daily 01:20 (Worker) | Daily file from star history, `repo_daily` rows, `ranking_history` | ~6k |
 | `rollup-and-prune` | daily, after snapshot | Delete hourly files >48h and daily files >35d. Prune `repo_daily` >400d, stale repos and old `job_runs`. Recompute topics | ~1–6k |
@@ -63,7 +64,7 @@ Everything runs on free tiers that don't need a credit card: **Cloudflare Worker
 - **Slots:** hourly from :05, metadata at 00:40 / 06:40 / 12:40 / 18:40, daily at 01:20 (UTC). A slot stays due until a run of that workflow exists for it, so a missed tick catches up on the next one. Cancelled and deploy-only runs don't count.
 - **No double runs:** a workflow that's already queued or running is skipped, and nothing is dispatched while another run is waiting in the shared `data-branch` queue (GitHub keeps only one waiting run per group, so a new one would cancel it). At most one dispatch per tick, daily → metadata → hourly.
 - **GitHub cron stays as a backup** (hourly :47, metadata :55, daily 01:50). Each workflow's first job, `gate` (`cron/src/gate.ts`), ends a `schedule` run straight away when the Worker already covered the slot. The `data-branch` concurrency group sits on the main job, so the gate never waits in the queue.
-- **Honest "updated X ago":** each tick reads the site's `/status.json`. If the data is more than 2.5 h old, the Worker logs `stale` and re-dispatches hourly (at most every 50 min) even mid-slot. The site itself computes the age in the browser (see "Requests and size").
+- **Honest "updated X ago":** each tick reads `https://gitrepos.dpdns.org/status.json` (`SITE_URL` in `cron/wrangler.jsonc`). If the data is more than 2.5 h old, the Worker logs `stale` and re-dispatches hourly (at most every 50 min) even mid-slot. The site itself computes the age in the browser (see "Requests and size").
 - **Logs:** every decision goes to Workers Logs. Dispatches, errors, blocked skips and stale alerts also go to the D1 `dispatch_log` table (kept 14 days). `https://gitrepos-cron.gitrepos.workers.dev/health` shows the token status, the last dispatch, the site's data age and the last 20 log rows.
 - **Deploys:** CI deploys the Worker on every push to `main` (`deploy-cron` in `ci.yml`). Locally: `npm run cron:deploy`.
 
@@ -115,6 +116,16 @@ GitHub no longer lists a repo's stargazers (the API returns nothing, even for bi
 - Locally: `npm run hide -- owner/name --reason "…"`, `npm run allow -- owner/name` (keeps a spam-guard false positive visible), `npm run unhide -- owner/name`, `npx tsx scripts/moderate.ts list`. These use the remote D1 when the Cloudflare env vars are set.
 - A hidden repo leaves the lists, its page, search, sitemaps, badges, OG images, exports and digests at the next build (`build-snapshot` filters stored rankings too, so no re-rank is needed). Its URL shows the 404 page without a link to GitHub: `/hidden.json` holds truncated SHA-256 hashes of hidden names, not the names.
 - One place decides what "hidden" means: `lib/site-data/hidden.ts` (`VISIBLE_REPO_SQL`, `filterHidden`).
+
+---
+
+### Domain and redirects
+
+- **One canonical host: `https://gitrepos.dpdns.org`.** The site Worker is **`gitrepos-site`**. It's attached as a Workers **Custom Domain** in `wrangler.jsonc` (`routes[].custom_domain`), so Cloudflare creates the DNS record and certificate itself. `workers_dev` is off, so there's no second copy of the site.
+- **Old address and `www`:** the tiny Worker in `redirect/` is named **`gitrepos`**, the name that owns `gitrepos.gitrepos.workers.dev`. It's also the Custom Domain for `www.gitrepos.dpdns.org`. Every request, static files included, gets a `301` to the same path and query on the canonical host. Cloudflare Redirect Rules can't act on workers.dev, which is why this is a Worker.
+- **Cutover without downtime:** each hourly deploy runs `scripts/verify-site.ts`. It waits up to 4 minutes for `https://gitrepos.dpdns.org/status.json` to show this build's `rankedAt`, and only then deploys the redirect Worker. If the domain isn't serving, the redirect isn't deployed and the old address keeps serving whatever it served before.
+- **Site URL:** `SITE_URL` in `lib/site.ts` (default `https://gitrepos.dpdns.org`) drives canonicals, sitemaps, robots, JSON-LD, OG image URLs, badge snippets and `status.json`'s `site`. CI doesn't override it. `tests/domain.test.ts` keeps it, the redirect target, the wrangler routes and the cron Worker's `SITE_URL` in agreement.
+- **Token:** besides Workers Scripts and D1, `CLOUDFLARE_API_TOKEN` needs **Zone → Workers Routes → Edit** on the zone `gitrepos.dpdns.org` (setup step 2.4). `preflight --deploy` checks that it can see the zone and its routes, and names the missing permission if not.
 
 ---
 
@@ -172,7 +183,7 @@ Every public page is prerendered from `.data/site.json` at build time. Pages nev
 
 ### Analytics, ads
 
-- **Analytics:** Cloudflare Web Analytics is cookieless. It loads only when the `NEXT_PUBLIC_CF_BEACON_TOKEN` Actions variable is set.
+- **Analytics:** Cloudflare Web Analytics is cookieless. It loads only when the `NEXT_PUBLIC_CF_BEACON_TOKEN` Actions variable is set. The token belongs to a Web Analytics site for `gitrepos.dpdns.org`, added with the manual JS snippet, not automatic injection (that would count views twice).
 - **Ads:** `AdSlot` placeholders sit in the feed (after #4, then every 7th), the sidebar and the repo page. They stay collapsed until AdSense is built (`ADSENSE_ENABLED`).
 
 ### Requests and size
@@ -260,7 +271,7 @@ npm run preview                   # same build running in workerd (the real Work
    ```
 
    - Optional: `npm run db:seed -- --remote` loads fictional demo data. It asks for confirmation, and the jobs overwrite it as real data arrives.
-4. Create an API token at *My Profile → API Tokens → Create Token*. Start from the **"Edit Cloudflare Workers"** template and add **Account → D1 → Edit**.
+4. Create an API token at *My Profile → API Tokens → Create Token*. Start from the **"Edit Cloudflare Workers"** template and add **Account → D1 → Edit**. Under **Zone Resources**, choose *Include → Specific zone →* `gitrepos.dpdns.org` (or *All zones from an account*): the template's **Zone → Workers Routes → Edit** is what lets the deploy attach the Custom Domains.
 5. Find your **Account ID** in the dashboard sidebar (Workers & Pages → Overview).
 6. First deploy:
 
@@ -268,8 +279,9 @@ npm run preview                   # same build running in workerd (the real Work
    npm run deploy
    ```
 
-   - If your account has no `workers.dev` subdomain yet, Cloudflare asks you to pick one.
-   - The site is then at `https://gitrepos.<subdomain>.workers.dev`. Ours is <https://gitrepos.gitrepos.workers.dev>.
+   - The zone (`gitrepos.dpdns.org`) must be active on the same Cloudflare account and must have no DNS record for the apex or `www`: the Custom Domains create them.
+   - The site is then at <https://gitrepos.dpdns.org>. `npm run redirect:deploy` deploys the Worker that 301s `gitrepos.gitrepos.workers.dev` and `www` there (CI does this after each verified deploy).
+   - Using your own domain? Change `routes` in `wrangler.jsonc` and `redirect/wrangler.jsonc`, `SITE_URL` in `lib/site.ts`, `CANONICAL_ORIGIN` in `redirect/src/index.ts` and `SITE_URL` in `cron/wrangler.jsonc` (`tests/domain.test.ts` checks that they agree).
 
 ### 3. GitHub token (optional but recommended)
 
@@ -293,14 +305,15 @@ In the repo, go to **Settings → Secrets and variables → Actions**.
 | `GH_PAT` | optional, from step 3. The name can't start with `GITHUB_` |
 | `GEMINI_API_KEY` | optional, from step 4 |
 
+The site URL isn't a variable: it's `SITE_URL` in `lib/site.ts`. A leftover `NEXT_PUBLIC_SITE_URL` variable is ignored by the workflows and can be deleted.
+
 | Variable (optional) | Default |
 |---|---|
-| `NEXT_PUBLIC_SITE_URL` | `https://gitrepos.gitrepos.workers.dev` (set this once you add a custom domain) |
 | `D1_DAILY_WRITE_BUDGET` | `80000` |
 | `TRACKED_LIMIT` | `5000` |
 | `MAX_PREBUILT_REPOS` | `5000` |
 | `MAX_ASSET_FILES` | `18000` (drives the page budget and `cf:check`) |
-| `NEXT_PUBLIC_CF_BEACON_TOKEN` | empty (no analytics script) |
+| `NEXT_PUBLIC_CF_BEACON_TOKEN` | empty (no analytics script). Token of the Web Analytics site for `gitrepos.dpdns.org` |
 | `OG_MAX_RENDERS` / `OG_TIME_BUDGET_S` | `400` / `180` (new OG images rendered per hourly run) |
 | `MIN_DAILY_STARS` | `3` |
 | `SUMMARY_LIMIT` | `40` |
@@ -373,6 +386,7 @@ The tests cover:
 - write-minimal repo sync
 - the D1 REST client: parameter/statement chunking, retries, budget
 - the Gemini fallback paths
+- the domain: redirect Worker (path, query, 301), one canonical host across `lib/site.ts`, both wrangler configs and the cron Worker, and the preflight zone-permission probe
 - the schedule: slots, catch-up, no double dispatch, the data-branch queue rule, priority, stale re-dispatch, and the backup-cron gate
 - the schema and seed, loaded into the real migrations on `node:sqlite`
 - page selection and stable pages (priority, pins, budget, retirement, prune protection, first publication)
@@ -419,5 +433,6 @@ scripts/              seed, build snapshot, emit static artifacts, asset-limit c
 tests/                vitest
 .github/workflows/    hourly, metadata, daily, ci, keepalive, hide-repo
 cron/                 gitrepos-cron Worker (schedule dispatcher) + the backup-cron gate
+redirect/             "gitrepos" Worker: 301s gitrepos.gitrepos.workers.dev and www to gitrepos.dpdns.org
 DESIGN.md             design system (colours from brand/logo.png)
 ```

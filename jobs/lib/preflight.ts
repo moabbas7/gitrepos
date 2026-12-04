@@ -6,6 +6,7 @@
  *   - wrangler.jsonc D1 binding points at the same database as D1_DATABASE_ID
  *   - API token is active; D1 is reachable with it; every migration in migrations/ is applied
  *   - (deploy) the token can access Workers scripts on the account
+ *   - (deploy) the token can see each Custom Domain's zone and its Workers routes
  *   - GitHub token works (warning only: jobs degrade gracefully without it)
  */
 import { readdirSync, readFileSync } from "node:fs";
@@ -90,6 +91,21 @@ export function checkWranglerBinding(jsonc: string, d1DatabaseId: string): Issue
   return [];
 }
 
+/** Custom Domain hostnames (`routes[].custom_domain`) in a wrangler.jsonc. */
+export function wranglerCustomDomains(jsonc: string): string[] {
+  const noComments = jsonc.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"])\/\/.*$/gm, "$1");
+  const cfg = JSON.parse(noComments.replace(/,(\s*[}\]])/g, "$1")) as { routes?: { pattern: string; custom_domain?: boolean }[] };
+  return (cfg.routes ?? []).filter((r) => r.custom_domain).map((r) => r.pattern);
+}
+
+/** Zone names a hostname could belong to, most specific first (www.a.b.org -> a.b.org, b.org). */
+export function zoneCandidates(hostname: string): string[] {
+  const parts = hostname.toLowerCase().split(".");
+  const out: string[] = [];
+  for (let i = 0; i <= parts.length - 2; i++) out.push(parts.slice(i).join("."));
+  return out;
+}
+
 export function migrationFiles(dir = "migrations"): string[] {
   return readdirSync(dir)
     .filter((f) => f.endsWith(".sql"))
@@ -114,6 +130,8 @@ export interface RemoteOptions {
   databaseId: string;
   deploy: boolean;
   githubToken?: string;
+  /** (deploy) Custom Domain hostnames the deploy attaches (from the wrangler configs). */
+  customDomains?: string[];
   migrationsDir?: string;
   fetchImpl?: typeof fetch;
 }
@@ -189,6 +207,51 @@ export async function checkRemote(opts: RemoteOptions): Promise<Issue[]> {
       }
     } catch (e) {
       issues.push({ level: "error", check: "workers", message: `Could not reach the Workers API: ${(e as Error).message}` });
+    }
+  }
+
+  // 3b. Custom Domains: wrangler finds each hostname's zone, and attaching needs Workers Routes on
+  // that zone. Account-level Workers Scripts Write alone isn't enough: a token whose Zone Resources
+  // don't include the zone can't see it. Both probes are read-only.
+  if (opts.deploy && opts.customDomains?.length) {
+    const zones = new Map<string, string | null>(); // hostname -> zone id
+    for (const host of opts.customDomains) {
+      let zone: { id: string; name: string } | null = null;
+      try {
+        for (const name of zoneCandidates(host)) {
+          const z = await call<{ id: string; name: string }[]>(`/zones?name=${encodeURIComponent(name)}&account.id=${acc}`);
+          if (z.json?.success && z.json.result?.length) {
+            zone = z.json.result[0];
+            break;
+          }
+        }
+      } catch (e) {
+        issues.push({ level: "error", check: "custom-domain", message: `Could not reach the Zones API: ${(e as Error).message}` });
+        continue;
+      }
+      if (!zone) {
+        issues.push({
+          level: "error",
+          check: "custom-domain",
+          message: `The token can't see the zone for ${host}, so the Custom Domain can't be attached. Edit CLOUDFLARE_API_TOKEN (My Profile → API Tokens → Edit): permission Zone → Workers Routes → Edit, with Zone Resources → Include → Specific zone → the zone ${host} belongs to (or All zones from the account). If the zone isn't on this account, add it first.`,
+        });
+        zones.set(host, null);
+        continue;
+      }
+      if ([...zones.values()].includes(zone.id)) continue; // routes for this zone already checked
+      zones.set(host, zone.id);
+      try {
+        const r = await call<unknown[]>(`/zones/${zone.id}/workers/routes`);
+        if (!r.json?.success) {
+          issues.push({
+            level: "error",
+            check: "custom-domain",
+            message: `The token can see zone ${zone.name} but not its Workers routes (${cfErrors(r.json, r.res.status)}). Edit CLOUDFLARE_API_TOKEN: add Zone → Workers Routes → Edit for zone ${zone.name}.`,
+          });
+        }
+      } catch (e) {
+        issues.push({ level: "error", check: "custom-domain", message: `Could not reach the Workers routes API: ${(e as Error).message}` });
+      }
     }
   }
 

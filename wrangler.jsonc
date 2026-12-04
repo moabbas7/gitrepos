@@ -1,11 +1,18 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "gitrepos",
+  // The site Worker. The name "gitrepos" (and so gitrepos.gitrepos.workers.dev) belongs to the
+  // redirect Worker in redirect/, which 301s the old address and www to the custom domain below.
+  "name": "gitrepos-site",
   "main": ".open-next/worker.js",
   "compatibility_date": "2026-11-20",
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
-  "workers_dev": true,
+  // Served only on the custom domain: no workers.dev copy of the site (one canonical host).
+  "workers_dev": false,
   "preview_urls": false,
+  "routes": [
+    // Custom Domain: Cloudflare creates the DNS record and certificate on deploy.
+    { "pattern": "gitrepos.dpdns.org", "custom_domain": true }
+  ],
   "assets": {
     // Prerendered pages + the read-only OpenNext incremental cache live here.
     // Static asset requests are free and unlimited on Workers Free.
@@ -16,7 +23,7 @@
     {
       // Self-reference binding required by OpenNext; must match "name".
       "binding": "WORKER_SELF_REFERENCE",
-      "service": "gitrepos"
+      "service": "gitrepos-site"
     }
   ],
   "d1_databases": [

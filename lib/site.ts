@@ -1,5 +1,5 @@
-/** Public site URL (canonical/OG). Override with NEXT_PUBLIC_SITE_URL, e.g. once a custom domain exists. */
-export const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL || "https://gitrepos.gitrepos.workers.dev").replace(/\/$/, "");
+/** Public site URL (canonical, sitemap, robots, JSON-LD, OG, badges). NEXT_PUBLIC_SITE_URL overrides it (e.g. http://localhost:8787 in preview). */
+export const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL || "https://gitrepos.dpdns.org").replace(/\/$/, "");
 export const SITE_NAME = "GitRepos";
 export const INSTAGRAM_HANDLE = "gitrepos.si";
 export const INSTAGRAM_URL = "https://www.instagram.com/gitrepos.si/";

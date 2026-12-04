@@ -32,7 +32,6 @@ env:
   D1_DAILY_WRITE_BUDGET: ${{ vars.D1_DAILY_WRITE_BUDGET || '80000' }}
   TRACKED_LIMIT: ${{ vars.TRACKED_LIMIT || '5000' }}
   MAX_PREBUILT_REPOS: ${{ vars.MAX_PREBUILT_REPOS || '5000' }}
-  NEXT_PUBLIC_SITE_URL: ${{ vars.NEXT_PUBLIC_SITE_URL }}
   NEXT_PUBLIC_CF_BEACON_TOKEN: ${{ vars.NEXT_PUBLIC_CF_BEACON_TOKEN }}
   DATA_PUSH: "1"
 
@@ -147,6 +146,21 @@ jobs:
         continue-on-error: true
         run: npx tsx scripts/build-report.ts --prev .data/build-manifest.json --out .data/build-manifest.json
 
+      # The site Worker (gitrepos-site) on its Custom Domain, https://gitrepos.dpdns.org. The site
+      # URL comes from lib/site.ts, not an Actions variable, so canonicals can't drift.
       - name: Deploy to Cloudflare Workers
+        id: deploy
         if: env.CLOUDFLARE_API_TOKEN != '' && (github.event_name == 'schedule' || inputs.deploy || inputs.deploy_only)
         run: npx opennextjs-cloudflare deploy
+
+      # Zero-downtime cutover: only once the domain serves this build's /status.json does the
+      # redirect Worker (named "gitrepos") take over gitrepos.gitrepos.workers.dev and www with 301s.
+      # Afterwards this is a no-op redeploy of an unchanged ~1 KB Worker.
+      - name: Verify the site on its domain
+        id: verify
+        if: steps.deploy.outcome == 'success'
+        timeout-minutes: 6
+        run: npx tsx scripts/verify-site.ts --timeout 240
+      - name: Deploy redirect Worker (old address + www → domain)
+        if: steps.verify.outcome == 'success'
+        run: npx wrangler deploy -c redirect/wrangler.jsonc
