@@ -1,0 +1,25 @@
+{
+  "$comment": "Prices on /promote and in the top banner, per currency. Visitors see GBP in the UK, EUR elsewhere in Europe, USD everywhere else (detected in the browser). Fields per currency: price (number), was (number or null: a struck-through old price). Picked up by the next hourly build.",
+  "packages": {
+    "story": {
+      "USD": { "price": 2.99, "was": 15 },
+      "GBP": { "price": 2.99, "was": 15 },
+      "EUR": { "price": 2.99, "was": 15 }
+    },
+    "reel": {
+      "USD": { "price": 5, "was": 25 },
+      "GBP": { "price": 5, "was": 25 },
+      "EUR": { "price": 5, "was": 25 }
+    },
+    "sponsor": {
+      "USD": { "price": 39, "was": null },
+      "GBP": { "price": 39, "was": null },
+      "EUR": { "price": 39, "was": null }
+    },
+    "banner": {
+      "USD": { "price": 200, "was": null },
+      "GBP": { "price": 200, "was": null },
+      "EUR": { "price": 200, "was": null }
+    }
+  }
+}

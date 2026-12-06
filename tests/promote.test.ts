@@ -10,12 +10,14 @@ import {
   hiddenLoader,
   INSTAGRAM_DM_URL,
   MESSAGES,
+  packageLabel,
   PACKAGES,
   parseRepoUrl,
   parseSponsorUrl,
   PAYMENT_NOTE,
 } from "@/lib/promote/booking";
-import { activeSponsor, hasResults, isSponsorActive, validateResults, validateSponsors, type Sponsor } from "@/lib/promote/config";
+import { activeSponsor, BANNER_TEXT_MAX, hasResults, isSponsorActive, SPONSOR_TEXT_MAX, validateResults, validateSponsors, type Sponsor } from "@/lib/promote/config";
+import { priceLabel, wasLabel } from "@/lib/promote/currency";
 import { hiddenHash } from "@/lib/site-data/hidden";
 import { hashName } from "@/lib/site-data/repo-ref";
 
@@ -179,15 +181,32 @@ describe("booking message", () => {
     );
   });
 
+  it("names the banner, and prices every package in the visitor's currency", () => {
+    expect(bookingMessage("banner", "https://acme.dev/")).toBe(
+      "Hi @gitrepos.si! I'd like to book the top banner sponsor slot ($200 / month).\nLink: https://acme.dev/",
+    );
+    expect(bookingMessage("banner", "https://acme.dev/", true, "GBP")).toMatch(/top banner sponsor slot \(£200 \/ month\)/);
+    expect(bookingMessage("banner", "https://acme.dev/", true, "EUR")).toMatch(/top banner sponsor slot \(€200 \/ month\)/);
+    expect(packageLabel("story", "GBP")).toBe("Instagram Story (£2.99)");
+    expect(packageLabel("sponsor", "EUR")).toBe("website sidebar sponsor slot (€39 / 7 days)");
+  });
+
   it("flags an unverified repo", () => {
     expect(bookingMessage("reel", "https://github.com/acme/rocket", false)).toMatch(/couldn't verify/);
   });
 
   it("matches the spec prices and the DM link", () => {
-    expect(PACKAGES.map((p) => [p.id, p.price, p.was])).toEqual([
-      ["story", "$2.99", "$15"],
-      ["reel", "$5", "$25"],
-      ["sponsor", "$39", null],
+    expect(PACKAGES.map((p) => [p.id, priceLabel(p.id, "USD"), wasLabel(p.id, "USD"), p.needs])).toEqual([
+      ["story", "$2.99", "$15", "repo"],
+      ["reel", "$5", "$25", "repo"],
+      ["sponsor", "$39", null, "url"],
+      ["banner", "$200", null, "url"],
+    ]);
+    expect(PACKAGES.map((p) => [p.id, priceLabel(p.id, "GBP"), priceLabel(p.id, "EUR")])).toEqual([
+      ["story", "£2.99", "€2.99"],
+      ["reel", "£5", "€5"],
+      ["sponsor", "£39", "€39"],
+      ["banner", "£200", "€200"],
     ]);
     expect(INSTAGRAM_DM_URL).toBe("https://ig.me/m/gitrepos.si");
     expect(PAYMENT_NOTE).toBe("We confirm your slot by DM first; you only pay once we've approved your repo.");
@@ -203,6 +222,7 @@ describe("browser hash", () => {
 describe("sponsors config", () => {
   const s = (o: Partial<Sponsor> = {}): Sponsor => ({
     id: "acme",
+    slot: "sidebar",
     name: "Acme",
     url: "https://acme.dev",
     text: "Rockets for open source.",
@@ -221,10 +241,48 @@ describe("sponsors config", () => {
 
   it("shows one sponsor, earliest start first", () => {
     const list = [s({ id: "b", start: "2026-12-03", end: "2026-12-09" }), s({ id: "a" })];
-    expect(activeSponsor(list, "2026-12-04")?.id).toBe("a");
-    expect(activeSponsor(list, "2026-12-08")?.id).toBe("b");
-    expect(activeSponsor(list, "2026-12-10")).toBeNull();
-    expect(activeSponsor([], "2026-12-04")).toBeNull();
+    expect(activeSponsor(list, "2026-12-04", "sidebar")?.id).toBe("a");
+    expect(activeSponsor(list, "2026-12-08", "sidebar")?.id).toBe("b");
+    expect(activeSponsor(list, "2026-12-10", "sidebar")).toBeNull();
+    expect(activeSponsor([], "2026-12-04", "sidebar")).toBeNull();
+  });
+
+  it("banner sponsors run on their dates and never mix with the sidebar slot", () => {
+    const banner = s({ id: "ban", slot: "banner", start: "2026-12-01", end: "2026-12-31" });
+    const side = s({ id: "side", start: "2026-11-25", end: "2026-12-05" });
+    const list = [side, banner];
+    expect(activeSponsor(list, "2026-11-30", "banner")).toBeNull(); // before start
+    expect(activeSponsor(list, "2026-12-01", "banner")?.id).toBe("ban"); // first day
+    expect(activeSponsor(list, "2026-12-31", "banner")?.id).toBe("ban"); // last day
+    expect(activeSponsor(list, "2027-01-01", "banner")).toBeNull(); // after end
+    expect(activeSponsor(list, "2026-12-03", "sidebar")?.id).toBe("side");
+    expect(activeSponsor(list, "2026-12-10", "sidebar")).toBeNull(); // the banner never fills the sidebar
+    const later = s({ id: "ban2", slot: "banner", start: "2026-12-15", end: "2027-01-15" });
+    expect(activeSponsor([later, banner], "2026-12-20", "banner")?.id).toBe("ban"); // earliest start wins
+    expect(activeSponsor([later, banner], "2027-01-02", "banner")?.id).toBe("ban2");
+  });
+
+  it("requires a valid slot, with a shorter text limit for the banner", () => {
+    const { sponsors, errors } = validateSponsors({
+      sponsors: [
+        s({ id: "side-90", text: "x".repeat(SPONSOR_TEXT_MAX) }),
+        s({ id: "ban-80", slot: "banner", text: "x".repeat(BANNER_TEXT_MAX) }),
+        s({ id: "ban-81", slot: "banner", text: "x".repeat(BANNER_TEXT_MAX + 1) }),
+        { ...s({ id: "no-slot" }), slot: undefined },
+        { ...s({ id: "bad-slot" }), slot: "footer" },
+        s({ id: "side-90", slot: "banner" }), // ids are unique across both slots
+      ],
+    });
+    expect(sponsors.map((x) => [x.id, x.slot])).toEqual([
+      ["side-90", "sidebar"],
+      ["ban-80", "banner"],
+    ]);
+    expect(errors).toEqual([
+      "sponsors[2] (ban-81): text is longer than 80 characters",
+      'sponsors[3] (no-slot): slot must be "banner" or "sidebar"',
+      'sponsors[4] (bad-slot): slot must be "banner" or "sidebar"',
+      "sponsors[5] (side-90): id is duplicated",
+    ]);
   });
 
   it("drops invalid entries with a reason", () => {

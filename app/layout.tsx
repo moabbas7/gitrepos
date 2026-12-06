@@ -4,9 +4,12 @@ import { JsonLd } from "@/components/gr/json-ld";
 import { SearchHost } from "@/components/gr/search-host";
 import { SiteFooter } from "@/components/gr/site-footer";
 import { SiteHeader } from "@/components/gr/site-header";
+import { SponsorBanner } from "@/components/gr/sponsor-banner";
 import { SvgDefs } from "@/components/gr/svg-defs";
+import { sponsorForBuild } from "@/lib/promote/config";
 import { CF_BEACON_TOKEN, SITE_URL } from "@/lib/site";
 import { STATIC_COPY } from "@/lib/site-data/copy";
+import { getSite } from "@/lib/site-data/load";
 import { pageOgPath, websiteJsonLd } from "@/lib/site-data/seo";
 import "./globals.css";
 
@@ -33,6 +36,9 @@ export const viewport: Viewport = {
 const JS_FLAG = `document.documentElement.classList.add("js")`;
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
+  // The banner sponsor for the snapshot's day, like the sidebar slot: deterministic for the same
+  // data. A request-time render in the Worker (a 404) has no snapshot and shows the invitation.
+  const bannerSponsor = sponsorForBuild(getSite().snap.generatedAt, "banner");
   return (
     <html
       lang="en"
@@ -43,7 +49,14 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
         <script dangerouslySetInnerHTML={{ __html: JS_FLAG }} />
       </head>
       <body className="min-h-full flex flex-col">
+        <a
+          href="#main"
+          className="sr-only z-50 rounded-full bg-bg px-4 py-2 text-sm text-fg focus:not-sr-only focus:fixed focus:top-3 focus:left-4"
+        >
+          Skip to content
+        </a>
         <SvgDefs />
+        <SponsorBanner sponsor={bannerSponsor} />
         <SiteHeader />
         <main id="main" className="flex flex-1 flex-col">
           {children}

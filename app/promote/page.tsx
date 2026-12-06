@@ -31,11 +31,11 @@ const WHAT_YOU_GET = [
   },
   {
     title: "A link straight to your repo",
-    body: "Stories carry a link sticker, Reels put the link in the caption, and sponsor cards link wherever you choose.",
+    body: "Stories carry a link sticker, Reels put the link in the caption, and the sidebar card and top banner link wherever you choose.",
   },
   {
     title: "Clearly labelled",
-    body: "Paid posts and sponsor cards are always marked as paid. Our trending rankings are never for sale.",
+    body: "Paid posts, sponsor cards and the top banner are always marked as paid. Our trending rankings are never for sale.",
   },
 ];
 
@@ -43,7 +43,7 @@ const TIMELINE = [
   { step: "Book", body: "Pick a package, check your link here, and send us the message by Instagram DM." },
   { step: "Review", body: "We look at your repo and reply by DM, usually within 24 hours, with a date for your slot." },
   { step: "Pay", body: "Only once we've approved your repo and agreed a date. We send payment details by DM." },
-  { step: "Go live", body: "Your Story, Reel or sponsor card goes live on the agreed date, and we send you the link." },
+  { step: "Go live", body: "Your Story, Reel, sponsor card or banner goes live on the agreed date, and we send you the link." },
 ];
 
 const RULES = ["Malware, or code that harms users or their devices", "Cracks, piracy or licence bypasses", "Cheats, hacks or bots for games and platforms", "Scams, phishing, fake giveaways or token sales", "Adult content", "Hateful or harassing content"];
@@ -59,7 +59,11 @@ const FAQ: { q: string; a: ReactNode }[] = [
   },
   { q: "How fast will it go live?", a: "We reply within about 24 hours and agree a date with you. Most promotions go live within a few days of approval." },
   { q: "What do you need from me?", a: "Just the link. For Stories and Reels it must be a public GitHub repository with a README. You can tell us what to highlight in the DM." },
-  { q: "Can I promote a website or app that isn't on GitHub?", a: "Stories and Reels are for GitHub repositories only. The website sponsor slot accepts any https link." },
+  { q: "Can I promote a website or app that isn't on GitHub?", a: "Stories and Reels are for GitHub repositories only. The sidebar sponsor slot and the top banner accept any https link." },
+  {
+    q: "Which currency are the prices in?",
+    a: "Prices show in pounds in the UK, in euros elsewhere in Europe, and in US dollars everywhere else, based on where you're browsing from. You pay in the currency shown.",
+  },
   { q: "Can I approve the post before it goes live?", a: "We make it in our own style and don't send drafts, but tell us anything you want highlighted or avoided and we'll follow it." },
   { q: "How many views will I get?", a: "We can't promise numbers. Reach depends on the post and on Instagram. The results above are recent averages, not a guarantee." },
   {
@@ -120,7 +124,7 @@ export default function Page() {
         lead={
           <>
             A Story or Reel on <a href={INSTAGRAM_URL} className="text-fg underline decoration-fg/28 underline-offset-4 hover:decoration-fg">@{INSTAGRAM_HANDLE}</a>,
-            or a sponsor spot on GitRepos. Book by Instagram DM. {PAYMENT_NOTE}
+            or a sponsor spot on GitRepos: the sidebar, or the banner at the top of every page. Book by Instagram DM. {PAYMENT_NOTE}
           </>
         }
         crumbs={[

@@ -60,7 +60,7 @@ export default function Page() {
           </p>
           <h2 id="promotions">Promotions</h2>
           <p>
-            You can book an Instagram Story, an Instagram Reel or the website sponsor slot on <Link href="/promote">Promote</Link>. These rules
+            You can book an Instagram Story, an Instagram Reel, the website sidebar sponsor slot or the top banner on <Link href="/promote">Promote</Link>. These rules
             apply:
           </p>
           <ul>
@@ -86,14 +86,18 @@ export default function Page() {
             </li>
             <li>
               <strong>Our style.</strong> We make Stories and Reels in our own style and don&apos;t send drafts for approval. Paid posts are labelled as
-              paid, and sponsor cards as &ldquo;Sponsored&rdquo;.
+              paid, and sponsor cards and the top banner as &ldquo;Sponsored&rdquo;.
             </li>
             <li>
               <strong>Rankings.</strong> Paying never changes a repository&apos;s position in our rankings.
             </li>
             <li>
-              <strong>Sponsor slot.</strong> The website sponsor card runs for the agreed 7 days. It appears from the first hourly site update on the
-              start date (UTC) and is removed after the end date.
+              <strong>Sponsor slots.</strong> The website sponsor card runs for the agreed 7 days and the top banner for the agreed month. Each
+              appears from the first hourly site update on the start date (UTC) and is removed after the end date.
+            </li>
+            <li>
+              <strong>Currency.</strong> Prices are shown in pounds in the UK, euros elsewhere in Europe and US dollars elsewhere, and you pay in the
+              currency agreed in the DM.
             </li>
           </ul>
           <h2>Removal requests</h2>

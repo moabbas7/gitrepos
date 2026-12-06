@@ -16,16 +16,10 @@ export const NAV = [
   { href: "/promote", label: "Promote" },
 ] as const;
 
-/** Sticky glass header: logo, nav, search (⌘K / tap), Instagram. Mobile nav is a no-JS <details>. */
+/** Sticky glass header: logo, nav, search (⌘K / tap), Instagram. Mobile nav is a no-JS <details>. The skip link lives in the root layout, before the sponsor banner. */
 export function SiteHeader() {
   return (
     <header className="gr-header-glass sticky top-0 z-40">
-      <a
-        href="#main"
-        className="sr-only z-50 rounded-full bg-bg px-4 py-2 text-sm text-fg focus:not-sr-only focus:absolute focus:top-3 focus:left-4"
-      >
-        Skip to content
-      </a>
       <Container className="flex h-16 items-center gap-3">
         <Link href="/" className="mr-2 inline-flex shrink-0 items-center gap-2.5 rounded-lg" aria-label="GitRepos home">
           <Image src="/logo.png" alt="" width={28} height={28} priority className="rounded-md" />

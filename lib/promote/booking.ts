@@ -6,6 +6,8 @@
  * visitor copies it and opens our Instagram DMs. We confirm by DM and only then take payment.
  */
 import { INSTAGRAM_HANDLE } from "@/lib/site";
+import { BANNER_TEXT_MAX } from "./config";
+import { DEFAULT_CURRENCY, priceLabel, type Currency, type PackageId } from "./currency";
 import { hashName, parseRepoRef } from "@/lib/site-data/repo-ref";
 
 /** Shown on /promote and in the booking flow (wording agreed with the owner). */
@@ -13,15 +15,15 @@ export const PAYMENT_NOTE = "We confirm your slot by DM first; you only pay once
 
 export const INSTAGRAM_DM_URL = `https://ig.me/m/${INSTAGRAM_HANDLE}`;
 
-export type PackageId = "story" | "reel" | "sponsor";
+export type { PackageId };
 
 export interface PromotePackage {
   id: PackageId;
   name: string;
-  /** Short label used in the DM, e.g. "Instagram Reel ($5)". */
-  label: string;
-  price: string;
-  was: string | null;
+  /** How the DM names it, before the price, e.g. "Instagram Reel" → "Instagram Reel ($5)". */
+  dmName: string;
+  /** Period added to the DM price, e.g. "7 days" → "($39 / 7 days)". */
+  dmPer: string | null;
   per: string;
   summary: string;
   includes: string[];
@@ -34,9 +36,8 @@ export const PACKAGES: readonly PromotePackage[] = [
   {
     id: "story",
     name: "Instagram Story",
-    label: "Instagram Story ($2.99)",
-    price: "$2.99",
-    was: "$15",
+    dmName: "Instagram Story",
+    dmPer: null,
     per: "live 24 hours",
     summary: "A Story on @" + INSTAGRAM_HANDLE + " about your repo, with a link sticker straight to it.",
     includes: ["Story designed from your repo and README", "Link sticker to your GitHub repo", "Live for 24 hours"],
@@ -45,9 +46,8 @@ export const PACKAGES: readonly PromotePackage[] = [
   {
     id: "reel",
     name: "Instagram Reel",
-    label: "Instagram Reel ($5)",
-    price: "$5",
-    was: "$25",
+    dmName: "Instagram Reel",
+    dmPer: null,
     per: "permanent",
     summary: "A short Reel made from your repo and README, posted to @" + INSTAGRAM_HANDLE + " and kept on the profile.",
     includes: ["Reel made from your repo, README and demo", "Repo link in the caption", "Stays on our profile"],
@@ -57,15 +57,30 @@ export const PACKAGES: readonly PromotePackage[] = [
   {
     id: "sponsor",
     name: "Website sponsor",
-    label: "website sidebar sponsor slot ($39 / 7 days)",
-    price: "$39",
-    was: null,
+    dmName: "website sidebar sponsor slot",
+    dmPer: "7 days",
     per: "7 days",
     summary: "Your card at the top of the sidebar on the home page and every repository page, labelled Sponsored.",
     includes: ["Name, one line of text and optional logo", "Home page and every repo page", "Runs for 7 days, one sponsor at a time"],
     needs: "url",
   },
+  {
+    id: "banner",
+    name: "Top banner sponsor",
+    dmName: "top banner sponsor slot",
+    dmPer: "month",
+    per: "1 month",
+    summary: "Your name and one line in the bar above the header on every page of GitRepos, labelled Sponsored.",
+    includes: [`Name, one line (up to ${BANNER_TEXT_MAX} characters) and optional logo`, "Every page on the site", "Runs for 1 month, one sponsor at a time"],
+    needs: "url",
+  },
 ];
+
+/** The DM label with the price in the visitor's currency, e.g. "website sidebar sponsor slot (£39 / 7 days)". */
+export function packageLabel(id: PackageId, cur: Currency = DEFAULT_CURRENCY): string {
+  const p = packageById(id);
+  return `${p.dmName} (${priceLabel(id, cur)}${p.dmPer ? ` / ${p.dmPer}` : ""})`;
+}
 
 export const packageById = (id: PackageId): PromotePackage => PACKAGES.find((p) => p.id === id) ?? PACKAGES[0];
 
@@ -207,9 +222,9 @@ export async function checkSponsorUrl(input: string, deps: { loadHidden: () => P
 }
 
 /** The DM text the visitor copies into Instagram. Short, and never includes anything personal. */
-export function bookingMessage(pkg: PackageId, url: string, verified = true): string {
+export function bookingMessage(pkg: PackageId, url: string, verified = true, cur: Currency = DEFAULT_CURRENCY): string {
   const p = packageById(pkg);
-  const lines = [`Hi @${INSTAGRAM_HANDLE}! I'd like to book the ${p.label}.`, `${p.needs === "repo" ? "Repo" : "Link"}: ${url}`];
+  const lines = [`Hi @${INSTAGRAM_HANDLE}! I'd like to book the ${packageLabel(pkg, cur)}.`, `${p.needs === "repo" ? "Repo" : "Link"}: ${url}`];
   if (!verified) lines.push("(The site couldn't verify the repo with GitHub, please check it by hand.)");
   return lines.join("\n");
 }

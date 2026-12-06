@@ -14,10 +14,13 @@ import {
   type CheckResult,
   type PackageId,
 } from "@/lib/promote/booking";
+import { hasWas } from "@/lib/promote/currency";
+import { useCurrency } from "@/lib/promote/use-currency";
 import { cn } from "@/lib/utils";
 import { InstagramIcon } from "./brand-icons";
 import { Button } from "./button";
 import { CopyButton } from "./copy-button";
+import { Price } from "./price";
 
 const subscribeHash = (cb: () => void) => {
   window.addEventListener("hashchange", cb);
@@ -32,7 +35,8 @@ type State = { kind: "idle" } | { kind: "checking" } | { kind: "done"; result: C
  */
 export function PromoteBooking() {
   const [chosen, setChosen] = useState<PackageId | null>(null);
-  // Links like /promote#sponsor (the sidebar's "Your project here" card) preselect that package.
+  // Links like /promote#sponsor (the sidebar's "Your project here" card) or /promote#banner (the
+  // top banner's "Become the sponsor") preselect that package.
   const hash = useSyncExternalStore(subscribeHash, () => window.location.hash.slice(1), () => "");
   const pkg: PackageId = chosen ?? (PACKAGES.some((p) => p.id === hash) ? (hash as PackageId) : "reel");
   const [url, setUrl] = useState("");
@@ -42,6 +46,7 @@ export function PromoteBooking() {
   const inputId = useId();
   const resultId = useId();
   const selected = packageById(pkg);
+  const currency = useCurrency();
 
   const choose = (id: PackageId) => {
     run.current++;
@@ -59,13 +64,13 @@ export function PromoteBooking() {
   };
 
   const done = state.kind === "done" ? state : null;
-  const message = done?.result.ok ? bookingMessage(done.pkg, done.result.url, done.result.verified) : null;
+  const message = done?.result.ok ? bookingMessage(done.pkg, done.result.url, done.result.verified, currency) : null;
 
   return (
     <form onSubmit={submit} className="space-y-10" noValidate>
       <fieldset className="space-y-4">
         <legend className="gr-eyebrow mb-4">1 · Pick a package</legend>
-        <div className="grid gap-3 md:grid-cols-3">
+        <div className="grid gap-3 md:grid-cols-2">
           {PACKAGES.map((p) => {
             const on = p.id === pkg;
             return (
@@ -95,14 +100,14 @@ export function PromoteBooking() {
                   )}
                 </span>
                 <span className="flex items-baseline gap-2">
-                  <span className="gr-num text-[32px] leading-none font-medium tracking-[-0.02em] text-fg">{p.price}</span>
-                  {p.was && (
-                    <s className="gr-num text-[15px] text-fg/50">
-                      <span className="sr-only">was </span>
-                      {p.was}
+                  <Price pkg={p.id} className="gr-num text-[32px] leading-none font-medium tracking-[-0.02em] text-fg" />
+                  {hasWas(p.id) && (
+                    // line-through on the grid itself: <s> doesn't carry into inline-grid boxes.
+                    <s className="text-fg/50">
+                      <Price pkg={p.id} field="was" className="gr-num text-[15px] line-through" />
                     </s>
                   )}
-                  <span className="font-mono text-[12px] text-fg/50">· {p.per}</span>
+                  <span className="font-mono text-[12px] whitespace-nowrap text-fg/50">· {p.per}</span>
                 </span>
                 <span className="text-sm leading-relaxed text-fg/64">{p.summary}</span>
                 <ul className="space-y-1.5 text-sm text-fg/64">

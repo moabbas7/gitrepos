@@ -211,12 +211,24 @@ Every public page is prerendered from `.data/site.json` at build time. Pages nev
 
 ## Promote (launch version)
 
-`/promote` sells an Instagram Story ($2.99), an Instagram Reel ($5) and the website sidebar sponsor slot ($39 / 7 days). There is no backend: the page is prerendered like every other page.
+`/promote` sells an Instagram Story ($2.99), an Instagram Reel ($5), the website sidebar sponsor slot ($39 / 7 days) and the top banner sponsor ($200 / month: the slim bar above the header on every page). There is no backend: the page is prerendered like every other page.
 
 - **Booking:** the visitor picks a package and pastes a link. The browser checks it (`lib/promote/booking.ts`): a GitHub repo must parse, must not be in `/hidden.json` (blocklist + spam, the same file the 404 page uses), and must exist, be public and not be empty according to GitHub's public API. If GitHub rate-limits the visitor, booking still works and the DM says the repo is unverified. The page then shows a short message with **Copy message** and **Book on Instagram** (`https://ig.me/m/gitrepos.si`). We confirm by DM, and the visitor pays only after approval.
-- **`config/sponsors.json`** (you edit): `{ id, name, url, text (≤ 90 chars), logo?, start, end }`, with `start`/`end` as `YYYY-MM-DD` (inclusive, UTC). The sponsor whose dates include the build's day is shown at the top of the sidebar on the home page and every repo page, labelled "Sponsored" with `rel="sponsored nofollow noopener"`. Otherwise a "Your project here" card links to `/promote#sponsor`. Put logo files in `public/sponsors/` (or use an https URL). One sponsor shows at a time, and the earliest start wins.
+- **`config/sponsors.json`** (you edit): `{ id, slot, name, url, text, logo?, start, end }`.
+  - `slot` is `"banner"` or `"sidebar"`. `text` can be up to 80 characters for the banner and up to 90 for the sidebar. `id`s must be unique across both slots.
+  - `start` and `end` are `YYYY-MM-DD`, inclusive, in UTC.
+  - Each slot shows one sponsor at a time: the one whose dates include the build's day. If several overlap, the earliest start wins.
+  - **Sidebar:** the sponsor's card appears at the top of the sidebar on the home page and every repo page. When there's none, a "Your project here" card links to `/promote#sponsor`.
+  - **Banner:** the sponsor's name, text and optional logo appear in the bar above the header on every page. On mobile the text is hidden and only the name shows. When there's none, the bar says "Your name on this line, seen on every page · Become the sponsor · $200/mo" and links to `/promote#banner`.
+  - Both are labelled "Sponsored" and use `rel="sponsored nofollow noopener"`. Put logo files in `public/sponsors/`, or use an https URL.
+  - Example banner entry: `{ "id": "acme-dec", "slot": "banner", "name": "Acme", "url": "https://acme.dev", "text": "Deploy open-source apps in one command.", "logo": "/sponsors/acme.png", "start": "2027-01-01", "end": "2027-01-31" }`.
+- **`config/prices.json`** (you edit): the price of each package (`story`, `reel`, `sponsor`, `banner`) in `USD`, `GBP` and `EUR`, as `{ price, was }`. `was` is an optional struck-through old price, or `null`.
+  - Prerendered pages show USD. In the browser, each price switches to the visitor's currency: GBP in the UK and Crown dependencies, EUR in the rest of Europe, USD everywhere else.
+  - The country comes from Cloudflare's `/cdn-cgi/trace` (`loc=`) on our own domain, falling back to the browser's time zone and then to USD. The result is cached in `sessionStorage` (`gr-currency`).
+  - All three prices are rendered in the same space, so the swap causes no layout shift. The Instagram DM states the price in the currency shown.
+  - A broken prices file fails `npm test` and the build, rather than showing a wrong price.
 - **`config/promote-results.json`** (you edit): recent average views, reach and engagement rate for Stories and Reels. Numbers left `null` aren't shown, and the Results section stays hidden while all of them are `null`.
-- Both files are read at build time, so a commit to `main` goes live with the next hourly build. `npm test` validates them.
+- All three files are read at build time, so a commit to `main` goes live with the next hourly build. `npm test` validates them.
 
 ## Free-tier budget
 

@@ -125,7 +125,7 @@ export function StatLine({ site }: { site: Site }) {
  * config/sponsors.json whose dates include the build's day, else an invitation to /promote.
  */
 export function SponsorSlot({ site }: { site: Site }) {
-  const sponsor = sponsorForBuild(site.snap.generatedAt);
+  const sponsor = sponsorForBuild(site.snap.generatedAt, "sidebar");
   return sponsor ? <SponsorCard sponsor={sponsorCard(sponsor)} /> : <SponsorCardEmpty />;
 }
 

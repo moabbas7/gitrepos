@@ -41,6 +41,11 @@ export default function Page() {
               <strong>Server logs.</strong> Our host, Cloudflare, processes your IP address and request details to deliver the site and protect it from
               abuse, and keeps short-lived logs.
             </li>
+            <li>
+              <strong>Prices.</strong> To show prices in pounds, euros or dollars, your browser asks Cloudflare which country you&apos;re browsing from
+              (falling back to your time zone) and remembers the currency in session storage until you close the tab. Only the currency is kept, on
+              your device; nothing is sent to us.
+            </li>
           </ul>
           <h2>Cookies and ads</h2>
           <p>
