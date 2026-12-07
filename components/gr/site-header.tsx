@@ -3,18 +3,25 @@ import Image from "next/image";
 import Link from "next/link";
 import { INSTAGRAM_HANDLE, INSTAGRAM_URL } from "@/lib/site";
 import { InstagramIcon } from "./brand-icons";
+import { cn } from "@/lib/utils";
 import { Container } from "./container";
 import { SearchButton } from "./search-button";
 
-export const NAV = [
+type NavItem = { href: string; label: string; cta?: true };
+
+export const NAV: readonly NavItem[] = [
   { href: "/", label: "Trending" },
   { href: "/rising", label: "Rising" },
   { href: "/new", label: "New" },
   { href: "/languages", label: "Languages" },
   { href: "/topics", label: "Topics" },
   { href: "/digests", label: "Digests" },
-  { href: "/promote", label: "Promote" },
-] as const;
+  { href: "/promote", label: "Promote", cta: true },
+];
+
+/** The CTA pill: veiled brand gradient (white text stays AA), 1px light inner edge, gradient glow on hover/focus. */
+const CTA =
+  "rounded-full font-medium text-fg shadow-[inset_0_0_0_1px_rgb(250_250_250/0.16)] [background:var(--gr-grad-veiled)] transition-shadow hover:shadow-[inset_0_0_0_1px_rgb(250_250_250/0.24),0_0_18px_-2px_rgb(97_43_251/0.6)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-g1";
 
 /** Sticky glass header: logo, nav, search (⌘K / tap), Instagram. Mobile nav is a no-JS <details>. The skip link lives in the root layout, before the sponsor banner. */
 export function SiteHeader() {
@@ -29,7 +36,13 @@ export function SiteHeader() {
           <ul className="flex items-center gap-1">
             {NAV.map((n) => (
               <li key={n.href}>
-                <Link href={n.href} className="inline-flex h-10 items-center rounded-full px-3 text-[14px] text-fg/64 transition-colors hover:bg-fg/6 hover:text-fg">
+                <Link
+                  href={n.href}
+                  className={cn(
+                    "inline-flex h-10 items-center rounded-full px-3 text-[14px]",
+                    n.cta ? cn(CTA, "ml-1 px-4") : "text-fg/64 transition-colors hover:bg-fg/6 hover:text-fg",
+                  )}
+                >
                   {n.label}
                 </Link>
               </li>
@@ -58,7 +71,13 @@ export function SiteHeader() {
               <ul>
                 {NAV.map((n) => (
                   <li key={n.href}>
-                    <Link href={n.href} className="flex h-11 items-center rounded-xl px-3 text-[15px] text-fg/64 hover:bg-fg/6 hover:text-fg">
+                    <Link
+                      href={n.href}
+                      className={cn(
+                        "flex h-11 items-center px-3 text-[15px]",
+                        n.cta ? cn(CTA, "mt-1 justify-center") : "rounded-xl text-fg/64 hover:bg-fg/6 hover:text-fg",
+                      )}
+                    >
                       {n.label}
                     </Link>
                   </li>

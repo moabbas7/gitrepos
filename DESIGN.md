@@ -161,9 +161,11 @@ All components live in `components/gr/*` and keep their public props.
 
 **SponsorBanner:** a slim bar above the sticky header on every page. It scrolls away; only the header stays pinned.
 - **Frame:** 36px high on the canvas, with a 1px white/8 hairline below.
-- **Line:** a `gr-live-dot`, a mono 11px `SPONSOR` eyebrow at white/50 and a 1px white/10 divider, then the content. It is always a single line that truncates and never wraps.
+- **Line:** a `gr-live-dot`, a mono 11px `SPONSOR` eyebrow at white/50 and a 1px white/10 divider, then the content, centred horizontally at every width. It is always a single line that truncates and never wraps.
 - **Empty:** white/64 text, with a white underlined "Become the sponsor" link to `/promote#banner` and the localised price at white/64. Below `sm` only the link and the price show.
-- **Active:** optional 16px logo, the name in white, one line of text at white/64 (hidden below `sm`) and a ↗ icon, all in one `rel="sponsored nofollow noopener"` link. A SPONSORED badge sits at the right edge.
+- **Active:** optional 16px logo, the name in white, one line of text at white/64 (hidden below `sm`) and a ↗ icon, all in one `rel="sponsored nofollow noopener"` link. A SPONSORED badge follows it.
+
+**Header nav:** links are white/64 with a white/6 hover fill. **Promote** is the one CTA: a pill of the same height with the veiled brand gradient (`--gr-grad-veiled`), white medium text, a 1px white/16 inner edge and a purple gradient glow on hover. The mobile menu shows it as a full-width centred pill.
 
 **Price:** prices on /promote and in the banner are shown in the visitor's currency (USD, GBP or EUR). All three are stacked in one grid cell and only the active one is visible, so the cell is as wide as the widest price and switching causes no layout shift. The prerendered HTML shows USD.
 
