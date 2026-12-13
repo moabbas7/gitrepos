@@ -4,6 +4,7 @@
  * Never contains README text: the only third-party text is name, short description and topics.
  */
 import type { Digest, Ranking, Topic } from "@/lib/db/public";
+import type { LatestPost } from "./latest";
 
 export interface SnapshotRepo {
   id: number;
@@ -69,6 +70,8 @@ export interface SiteSnapshot {
    * hidden (spam/malware) repo on GitHub, and the list shouldn't advertise their names.
    */
   hiddenHashes?: string[];
+  /** Instagram carousels of the last 14 days plus generated upcoming ones, newest first (/latest). */
+  latestPosts?: LatestPost[];
 }
 
 export const EMPTY_SNAPSHOT: SiteSnapshot = {

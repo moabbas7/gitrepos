@@ -8,7 +8,7 @@
  * pages stay up after they leave the lists.
  *
  * D1 reads per run: candidates (all non-spam repos, 5 lean columns) + built repos + rankings +
- * topics + digests. Star history (90 days × built repos) and the 30-day ranking history change
+ * topics + digests + social_posts (last 14 days, for /latest). Star history (90 days × built repos) and the 30-day ranking history change
  * once a day, so they're cached in .data/ (persisted between CI runs with actions/cache) and only
  * re-read when the latest ranking_history date changes.
  */
@@ -24,7 +24,10 @@ import {
   listTopics,
   trackingSince,
 } from "@/lib/db/public";
+import { postsBetween } from "@/lib/social/store";
 import { filterHidden, hiddenHashes } from "@/lib/site-data/hidden";
+import { buildLatest, LATEST_DAYS } from "@/lib/site-data/latest";
+import { repoPath } from "@/lib/site-data/load";
 import { toSnapshotRepo } from "@/lib/site-data/snapshot-repo";
 import type { DailyExport, SiteSnapshot } from "@/lib/site-data/types";
 import { config } from "../jobs/lib/config";
@@ -100,6 +103,17 @@ main("build-snapshot", async (ctx) => {
   const visible = filterHidden({ rankings: pages.rankings, digests: allDigests, dailyExports }, hidden);
   const digests = visible.digests;
 
+  // /latest: carousels of the last 14 days, and upcoming ones already generated (about 3 h ahead of
+  // their slot), so a post is on the site before it goes out. One small social_posts read.
+  const posts = await postsBetween(db, new Date(now.getTime() - LATEST_DAYS * 86_400_000), new Date(now.getTime() + 2 * 86_400_000));
+  const builtPaths = new Set(repos.map((r) => repoPath(r.owner, r.name)));
+  const builtById = new Map(repos.map((r) => [r.id, r]));
+  const missing = [...new Set(posts.flatMap((p) => p.repos.map((r) => r.id)))].filter((id) => !builtById.has(id));
+  const info = new Map<number, { summary: string | null; description: string | null }>();
+  for (const r of repos) info.set(r.id, { summary: r.summary, description: r.description });
+  for (const r of missing.length ? await getReposByIds(db, missing) : []) info.set(r.id, { summary: r.summary, description: r.description });
+  const latestPosts = buildLatest(posts, { now, hidden, info, onSite: (o, n) => builtPaths.has(repoPath(o, n)) });
+
   const keep = new Set(repos.map((r) => String(r.id)));
   const computed = pages.rankings.map((r) => r.computedAt).sort();
   const snapshot: SiteSnapshot = {
@@ -121,6 +135,7 @@ main("build-snapshot", async (ctx) => {
     history: Object.fromEntries(Object.entries(history).filter(([id]) => keep.has(id))),
     dailyExports: visible.dailyExports,
     hiddenHashes: hiddenHashes(hidden),
+    latestPosts,
   };
   writeFileSync(join(OUT_DIR, "site.json"), JSON.stringify(snapshot));
 
@@ -138,6 +153,7 @@ main("build-snapshot", async (ctx) => {
     historyFetched: fetched,
     hidden: hidden.names.size,
     hiddenListItemsRemoved: visible.removed,
+    latestPosts: latestPosts.length,
   });
   ctx.setSource(ctx.jobDb.mode);
   ctx.log(

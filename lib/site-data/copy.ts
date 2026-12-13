@@ -117,6 +117,14 @@ export const STATIC_COPY = {
     lead: null,
     ogKey: "default",
   },
+  latest: {
+    title: "Latest from @gitrepos.si: every repo in our recent posts",
+    description: "The repositories in our recent Instagram carousels, newest first, with a link to each one on GitHub and on GitRepos.",
+    eyebrow: "Latest posts",
+    headline: "Every link from our posts",
+    lead: "The repos in our Instagram carousels from the last 14 days, newest first.",
+    ogKey: "latest",
+  },
   search: {
     title: "Search repositories, topics and languages",
     description: "Search the GitHub repositories, topics and languages tracked by GitRepos.",

@@ -1,0 +1,115 @@
+/**
+ * /latest: the carousels we've posted (or are about to post) on Instagram, newest first. Built
+ * from social_posts by build-snapshot (pure; unit-tested). A post appears as soon as it is
+ * generated (about 3 h before its slot), so it is on the site before it goes out.
+ *
+ * Only our own copy is shown: the post title (caption hook), the one-line summary from its slide
+ * (or the repo's stored summary/description), and links. Hidden repos (spam/blocklist) are dropped.
+ */
+import { isHidden, type HiddenSet } from "./hidden";
+
+export const LATEST_DAYS = 14;
+/** Statuses that are on Instagram or queued to be. Skipped/failed/missed posts never went out. */
+export const LATEST_STATUSES = ["generated", "pushed", "published"] as const;
+/** Cover thumbnails emitted by scripts/emit-static.tsx: public/latest/<id>.webp. */
+export const LATEST_THUMB = { width: 192, height: 240 } as const;
+export const latestThumbPath = (id: string) => `/latest/${id}.webp`;
+
+export interface LatestRepo {
+  id: number;
+  owner: string;
+  name: string;
+  line: string | null;
+  /** Has a page on this site in this build. */
+  onSite: boolean;
+}
+
+export interface LatestPost {
+  id: string;
+  kind: "daily" | "weekly";
+  slotAt: string;
+  title: string;
+  /** Cover slide (remote PNG); the page prefers the local thumbnail when the build made one. */
+  coverUrl: string | null;
+  repos: LatestRepo[];
+}
+
+export interface LatestSourcePost {
+  id: string;
+  kind: "daily" | "weekly";
+  slotAt: string;
+  status: string;
+  repos: { id: number; fullName: string }[];
+  slideUrls: string[];
+  meta: Record<string, unknown>;
+}
+
+export interface LatestRepoInfo {
+  summary: string | null;
+  description: string | null;
+}
+
+const oneLine = (s: string | null | undefined) => {
+  const t = (s ?? "").replace(/\s+/g, " ").trim();
+  return t || null;
+};
+
+/** The slide's one-liner, from the stored alt text "#<n> owner/name: <line>". */
+function slideLine(meta: Record<string, unknown>, index: number, fullName: string): string | null {
+  const alts = Array.isArray(meta.altTexts) ? meta.altTexts : [];
+  const alt = alts[index + 1];
+  const prefix = `#${index + 1} ${fullName}: `;
+  return typeof alt === "string" && alt.startsWith(prefix) ? oneLine(alt.slice(prefix.length)) : null;
+}
+
+function postTitle(p: LatestSourcePost): string {
+  const t = oneLine(typeof p.meta.title === "string" ? p.meta.title : null);
+  if (t) return t;
+  const h = oneLine(typeof p.meta.headline === "string" ? p.meta.headline.replace(/\[\[|\]\]/g, "") : null);
+  if (h) return h;
+  return p.kind === "weekly" ? "This week's top repos" : "Trending on GitHub";
+}
+
+export function buildLatest(
+  posts: readonly LatestSourcePost[],
+  opts: {
+    now: Date;
+    hidden: HiddenSet;
+    info: ReadonlyMap<number, LatestRepoInfo>;
+    onSite: (owner: string, name: string) => boolean;
+  },
+): LatestPost[] {
+  const from = opts.now.getTime() - LATEST_DAYS * 86_400_000;
+  const out: LatestPost[] = [];
+  for (const p of posts) {
+    if (!(LATEST_STATUSES as readonly string[]).includes(p.status)) continue;
+    if (Date.parse(p.slotAt) < from || !p.slideUrls.length) continue;
+    const repos: LatestRepo[] = [];
+    p.repos.forEach((r, i) => {
+      const [owner, name] = r.fullName.split("/");
+      if (!owner || !name || isHidden(opts.hidden, { id: r.id, owner, name })) return;
+      const info = opts.info.get(r.id);
+      repos.push({
+        id: r.id,
+        owner,
+        name,
+        line: slideLine(p.meta, i, r.fullName) ?? oneLine(info?.summary) ?? oneLine(info?.description),
+        onSite: opts.onSite(owner, name),
+      });
+    });
+    if (!repos.length) continue;
+    out.push({ id: p.id, kind: p.kind, slotAt: p.slotAt, title: postTitle(p), coverUrl: p.slideUrls[0] ?? null, repos });
+  }
+  return out.sort((a, b) => b.slotAt.localeCompare(a.slotAt));
+}
+
+/** "Sun 13 Dec, 20:27" in UK time (the posting schedule's clock). */
+export function latestWhen(iso: string): string {
+  const d = new Date(iso);
+  const p = Object.fromEntries(
+    new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/London", weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+      .formatToParts(d)
+      .map((x) => [x.type, x.value]),
+  );
+  return `${p.weekday} ${p.day} ${p.month}, ${p.hour}:${p.minute}`;
+}

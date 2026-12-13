@@ -103,11 +103,13 @@ jobs:
           key: history-${{ github.run_id }}
           restore-keys: history-
 
-      - name: Restore OG image cache
+      - name: Restore OG image + /latest thumbnail cache
         if: env.CLOUDFLARE_API_TOKEN != '' && (github.event_name == 'schedule' || inputs.deploy || inputs.deploy_only)
         uses: actions/cache@v6
         with:
-          path: .data/og-cache
+          path: |
+            .data/og-cache
+            .data/latest-thumbs
           key: og-${{ github.run_id }}
           restore-keys: og-
 

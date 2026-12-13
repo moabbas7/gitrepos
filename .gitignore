@@ -37,6 +37,7 @@ next-env.d.ts
 /public/data/
 /public/badge/
 /public/og/
+/public/latest/
 /public/search-index.json
 /public/sitemap.xml
 /public/hidden.json

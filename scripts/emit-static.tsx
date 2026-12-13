@@ -9,6 +9,7 @@
  *   /og/repo/*.png + /og/page/*.png       pre-generated OG images (cached by content hash)
  *   /hidden.json                          hashed names of hidden repos (the 404 page never links them)
  *   /status.json                          data freshness for the "updated X ago" line (read in the browser)
+ *   /latest/<post>.webp                   small cover-slide thumbnails for /latest (cached per post)
  * Runs after build-snapshot and before the Next build: `npm run build:static`.
  */
 import { createHash } from "node:crypto";
@@ -26,13 +27,15 @@ import { DEFAULT_OG_COPY, digestCopy, languageCopy, STATIC_COPY, topicCopy } fro
 import { toCsv, toJsonExport, type ExportRow } from "@/lib/site-data/export";
 import { buildSite, getSite, type Site } from "@/lib/site-data/load";
 import { buildSearchIndex } from "@/lib/site-data/search-index";
+import { LATEST_THUMB, latestThumbPath } from "@/lib/site-data/latest";
 import { buildSitemaps, type SitemapUrl } from "@/lib/site-data/sitemap";
 import { EMPTY_SNAPSHOT } from "@/lib/site-data/types";
 
 const PUBLIC = "public";
 /** Everything this script owns inside public/ — wiped and rewritten on every run. */
-export const EMITTED = ["lists", "sitemaps", "data", "badge", "og", "search-index.json", "sitemap.xml", "hidden.json", "status.json"];
+export const EMITTED = ["lists", "sitemaps", "data", "badge", "og", "latest", "search-index.json", "sitemap.xml", "hidden.json", "status.json"];
 const OG_CACHE = ".data/og-cache";
+const THUMB_CACHE = ".data/latest-thumbs";
 /** Committed last-resort OG image (used only if even the shared images can't be rendered). */
 const OG_STATIC_FALLBACK = "lib/og/fallback.png";
 
@@ -281,10 +284,68 @@ export async function emitOg(site: Site, opts: OgOptions = {}) {
 }
 
 // ---------------------------------------------------------------------------
+// /latest cover thumbnails
+// ---------------------------------------------------------------------------
+
+async function fetchThumb(url: string): Promise<Buffer> {
+  const res = await fetch(url, { signal: AbortSignal.timeout(15_000) });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const { default: sharp } = await import("sharp");
+  return sharp(Buffer.from(await res.arrayBuffer()))
+    .resize(LATEST_THUMB.width, LATEST_THUMB.height, { fit: "cover" })
+    .webp({ quality: 72 })
+    .toBuffer();
+}
+
+/**
+ * Small WebP of each /latest post's cover slide (a slide PNG is ~1 MB; this is ~10 KB). Cached per
+ * post + cover URL, so each cover is fetched once. NEVER throws: a cover that can't be fetched has
+ * no file, and the page then uses the remote slide image instead.
+ */
+export async function emitLatestThumbs(site: Site, opts: { cacheDir?: string; fetchThumb?: (url: string) => Promise<Buffer>; log?: (m: string) => void } = {}) {
+  const cacheDir = opts.cacheDir ?? THUMB_CACHE;
+  const get = opts.fetchThumb ?? fetchThumb;
+  const log = opts.log ?? ((m: string) => console.warn(`[emit-static] ${m}`));
+  const stats = { total: 0, cached: 0, fetched: 0, failed: 0 };
+  const used = new Set<string>();
+  try {
+    mkdirSync(cacheDir, { recursive: true });
+    for (const p of site.snap.latestPosts ?? []) {
+      if (!p.coverUrl || !/^[a-z0-9-]+$/.test(p.id)) continue;
+      stats.total++;
+      const name = `${p.id}-${createHash("sha1").update(p.coverUrl).digest("hex").slice(0, 10)}.webp`;
+      const cached = join(cacheDir, name);
+      try {
+        if (existsSync(cached)) stats.cached++;
+        else {
+          writeFileSync(cached, await get(p.coverUrl));
+          stats.fetched++;
+        }
+        used.add(name);
+        write(latestThumbPath(p.id).slice(1), readFileSync(cached));
+      } catch (e) {
+        stats.failed++;
+        log(`latest thumbnail ${p.id}: ${(e as Error)?.message ?? e} (page uses the remote cover)`);
+      }
+    }
+    for (const f of readdirSync(cacheDir)) if (!used.has(f)) rmSync(join(cacheDir, f), { force: true });
+  } catch (e) {
+    log(`latest thumbnails skipped: ${(e as Error)?.message ?? e}`);
+  }
+  return stats;
+}
+
+// ---------------------------------------------------------------------------
 
 export async function emitStatic(
   site: Site,
-  { og = true, out = PUBLIC, ogOptions }: { og?: boolean; out?: string; ogOptions?: OgOptions } = {},
+  {
+    og = true,
+    out = PUBLIC,
+    ogOptions,
+    thumbs = og,
+    thumbOptions,
+  }: { og?: boolean; out?: string; ogOptions?: OgOptions; thumbs?: boolean; thumbOptions?: Parameters<typeof emitLatestThumbs>[1] } = {},
 ) {
   outDir = out;
   for (const p of EMITTED) rmSync(join(outDir, p), { recursive: true, force: true });
@@ -336,6 +397,8 @@ export async function emitStatic(
     badges++;
   }
 
+  const latestThumbs = thumbs ? await emitLatestThumbs(site, thumbOptions) : null;
+
   let ogStats: Awaited<ReturnType<typeof emitOg>> | { error: string } | null = null;
   if (og) {
     try {
@@ -346,7 +409,7 @@ export async function emitStatic(
       console.warn(`[emit-static] OG generation skipped: ${ogStats.error}`);
     }
   }
-  return { lists: site.snap.rankings.length, searchRepos: index.r.length, sitemaps: files.length, exportDays: site.snap.dailyExports.length, badges, og: ogStats };
+  return { lists: site.snap.rankings.length, searchRepos: index.r.length, sitemaps: files.length, exportDays: site.snap.dailyExports.length, badges, latestThumbs, og: ogStats };
 }
 
 if (process.argv[1]?.includes("emit-static")) {
