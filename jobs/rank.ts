@@ -94,6 +94,8 @@ main("rank", async (ctx) => {
     archiveLagHours: Number.isFinite(lag) ? Math.round(lag * 10) / 10 : null,
     discovery,
     spamChecked: spam.checked,
+    spamRequested: spam.requested,
+    spamErrors: spam.errors.slice(0, 3),
     spamHidden: spam.hidden.length,
     spamReview: spam.review.length,
     blocklisted: mod.hidden.names.size,

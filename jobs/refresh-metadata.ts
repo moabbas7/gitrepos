@@ -98,6 +98,8 @@ main("refresh-metadata", async (ctx) => {
     pool: pool.length,
     fetched,
     spamChecked: spam.checked,
+    spamRequested: spam.requested,
+    spamErrors: spam.errors.slice(0, 3),
     spamHidden: spam.hidden.length,
     spamReview: spam.review.length,
     ...sync,

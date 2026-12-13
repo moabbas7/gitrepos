@@ -105,7 +105,19 @@ export class GitHub {
         if (await this.backoff(res, attempt)) continue;
         throw new RateLimitedError(new Date(Date.now() + MAX_WAIT_MS).toISOString());
       }
-      const json = (await res.json()) as GqlResponse<T>;
+      // GitHub occasionally answers with an empty or truncated body; retry like a timeout.
+      const body = await res.text();
+      let json: GqlResponse<T>;
+      try {
+        json = JSON.parse(body) as GqlResponse<T>;
+      } catch {
+        if (attempt < 3) {
+          this.log(`[github] GraphQL returned unparsable JSON (HTTP ${res.status}, ${body.length} bytes), retrying`);
+          await this.sleep(2000 * 2 ** attempt);
+          continue;
+        }
+        throw new Error(`GitHub GraphQL: unparsable response (HTTP ${res.status}, ${body.length} bytes)`);
+      }
       // Primary limit exhausted is reported as 200 with remaining=0.
       if (json.errors?.some((e) => e.type === "RATE_LIMITED")) {
         if (await this.backoff(res, attempt)) continue;
@@ -196,7 +208,18 @@ export class GitHub {
     return out;
   }
 
-  private async spamSignalBatch(chunk: { id: number; fullName: string }[], out: Map<number, SpamSignals>): Promise<void> {
+  /**
+   * GraphQL errors seen by spamSignals (deduplicated, capped). The spam guard used to drop these
+   * silently, so CI scored nothing for two weeks without a trace; now the jobs log and store them.
+   */
+  spamErrors: string[] = [];
+
+  private noteSpamError(msg: string) {
+    const m = msg.replace(/\s+/g, " ").slice(0, 300);
+    if (!this.spamErrors.includes(m) && this.spamErrors.length < 20) this.spamErrors.push(m);
+  }
+
+  private spamQuery(chunk: { id: number; fullName: string }[], full: boolean) {
     const vars: Record<string, string> = {};
     const decl: string[] = [];
     const fields = chunk
@@ -208,6 +231,14 @@ export class GitHub {
         return `s${j}: repository(owner: $o${j}, name: $n${j}) { ...S }`;
       })
       .join("\n");
+    // The reduced fragment leaves out fork owners and stargazers (other users' details), the
+    // parts a restricted token may be refused; the core signals still score.
+    const extra = full
+      ? `forks(first: 30, orderBy: { field: CREATED_AT, direction: DESC }) {
+        nodes { createdAt owner { ... on User { createdAt repositories { totalCount } followers { totalCount } } ... on Organization { createdAt } } }
+      }
+      stargazers(first: 20, orderBy: { field: STARRED_AT, direction: DESC }) { edges { starredAt node { createdAt } } }`
+      : "";
     const query = `query(${decl.join(", ")}) {
       rateLimit { cost remaining resetAt }
       ${fields}
@@ -217,27 +248,39 @@ export class GitHub {
       repositoryTopics(first: 8) { nodes { topic { name } } }
       owner { __typename ... on User { createdAt repositories(privacy: PUBLIC) { totalCount } } ... on Organization { createdAt } }
       releases(first: 10, orderBy: { field: CREATED_AT, direction: DESC }) { nodes { createdAt releaseAssets(first: 10) { nodes { name } } } }
-      forks(first: 30, orderBy: { field: CREATED_AT, direction: DESC }) {
-        nodes { createdAt owner { ... on User { createdAt repositories { totalCount } followers { totalCount } } ... on Organization { createdAt } } }
-      }
-      stargazers(first: 20, orderBy: { field: STARRED_AT, direction: DESC }) { edges { starredAt node { createdAt } } }
+      ${extra}
     }`;
+    return { query, vars };
+  }
+
+  private async spamSignalBatch(chunk: { id: number; fullName: string }[], out: Map<number, SpamSignals>, full = true): Promise<void> {
+    const { query, vars } = this.spamQuery(chunk, full);
     let res;
     try {
       res = await this.graphql<Record<string, RawSpamRepo | null>>(query, vars);
     } catch (e) {
       if (e instanceof GraphQLTimeoutError && chunk.length > 1) {
         const mid = Math.ceil(chunk.length / 2);
-        await this.spamSignalBatch(chunk.slice(0, mid), out);
-        await this.spamSignalBatch(chunk.slice(mid), out);
+        await this.spamSignalBatch(chunk.slice(0, mid), out, full);
+        await this.spamSignalBatch(chunk.slice(mid), out, full);
         return;
       }
       throw e;
     }
+    for (const err of res.errors ?? []) this.noteSpamError(`${full ? "" : "[reduced] "}${err.type ? `${err.type}: ` : ""}${err.message}`);
+    const failed: { id: number; fullName: string }[] = [];
     chunk.forEach((r, j) => {
       const raw = res.data?.[`s${j}`];
       if (raw && raw.databaseId === r.id) out.set(r.id, mapSpamSignals(raw));
+      else if (raw) this.noteSpamError(`${r.fullName}: id changed (${r.id} -> ${raw.databaseId}), skipped`);
+      else failed.push(r);
     });
+    if (!failed.length) return;
+    if (!res.errors?.length) return; // null without an error = repo gone/renamed: nothing to retry
+    if (full) {
+      this.log(`[github] spam signals: ${failed.length} repo(s) failed (${res.errors[0]?.message ?? "no message"}); retrying with the reduced query`);
+      for (const r of failed) await this.spamSignalBatch([r], out, false);
+    }
   }
 
   /** Raw README text (any filename) via REST; null if none. */
@@ -314,13 +357,14 @@ export interface RawSpamRepo {
   repositoryTopics: { nodes: { topic: { name: string } }[] };
   owner: { __typename: "User" | "Organization" | string; createdAt?: string; repositories?: { totalCount: number } };
   releases: { nodes: { createdAt: string; releaseAssets: { nodes: { name: string }[] } }[] };
-  forks: {
+  /** Absent from the reduced query. */
+  forks?: {
     nodes: {
       createdAt: string;
       owner: { createdAt?: string; repositories?: { totalCount: number }; followers?: { totalCount: number } } | null;
     }[];
   };
-  stargazers: { edges: { starredAt: string; node: { createdAt: string } }[] };
+  stargazers?: { edges: { starredAt: string; node: { createdAt: string } }[] };
 }
 
 export function mapSpamSignals(r: RawSpamRepo): SpamSignals {
@@ -334,14 +378,14 @@ export function mapSpamSignals(r: RawSpamRepo): SpamSignals {
     ownerRepos: r.owner.__typename === "User" ? (r.owner.repositories?.totalCount ?? null) : null,
     diskUsageKb: r.diskUsage ?? null,
     releases: r.releases.nodes.map((n) => ({ createdAt: n.createdAt, assets: n.releaseAssets.nodes.map((a) => a.name) })),
-    forkOwners: r.forks.nodes.map((f) => ({
+    forkOwners: (r.forks?.nodes ?? []).map((f) => ({
       forkedAt: f.createdAt,
       ownerCreatedAt: f.owner?.createdAt ?? null,
       // Organizations (no repo/follower counts here) are never "empty" accounts.
       ownerRepos: f.owner?.repositories?.totalCount ?? 99,
       ownerFollowers: f.owner?.followers?.totalCount ?? 99,
     })),
-    stargazers: r.stargazers.edges.map((e) => ({ starredAt: e.starredAt, userCreatedAt: e.node.createdAt })),
+    stargazers: (r.stargazers?.edges ?? []).map((e) => ({ starredAt: e.starredAt, userCreatedAt: e.node.createdAt })),
   };
 }
 

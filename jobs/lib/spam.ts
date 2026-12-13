@@ -92,6 +92,18 @@ export const SPAM_REVIEW_SCORE = 4;
 
 /** Executables and archives: what malware lures ship as release assets. */
 const LURE_ASSET = /\.(exe|msi|scr|dll|bat|cmd|com|ps1|vbs|zip|rar|7z)$/i;
+/**
+ * Checksum and signature sidecars ("SHA256SUMS.txt", "app.exe.sha256", "app.zip.asc"). They prove
+ * nothing about what the release ships, so they don't stop a release counting as executables-only
+ * (skuza-oss/vodka, 2026-12: Setup.exe + win64.zip + SHA256SUMS.txt in every release).
+ */
+const SIDECAR_ASSET = /(^(sha(1|256|512)?sums?|checksums?|md5sums?)(\.txt)?$)|\.(sha1|sha256|sha512|md5|sig|asc|minisig|sum)$/i;
+
+/** Every asset is an executable or archive, ignoring checksum/signature sidecars. */
+export function isLureRelease(assets: readonly string[]): boolean {
+  const real = assets.filter((a) => !SIDECAR_ASSET.test(a));
+  return real.length > 0 && real.every((a) => LURE_ASSET.test(a));
+}
 
 /**
  * Lure vocabulary. Matched as whole words in the name, description and topics, and only counted
@@ -144,7 +156,7 @@ export function scoreRepo(s: SpamSignals, now: Date): SpamScore {
   if (s.ownerRepos !== null && s.ownerRepos <= 2) add(1, `owner has ${s.ownerRepos} public repo${s.ownerRepos === 1 ? "" : "s"}`);
 
   // Releases that ship only executables / archives.
-  const lureReleases = s.releases.filter((r) => r.assets.length > 0 && r.assets.every((a) => LURE_ASSET.test(a)));
+  const lureReleases = s.releases.filter((r) => isLureRelease(r.assets));
   if (lureReleases.length) {
     add(2, `${lureReleases.length} release${lureReleases.length === 1 ? "" : "s"} with only executables/archives (${[...new Set(lureReleases.flatMap((r) => r.assets))].slice(0, 3).join(", ")})`);
     const times = lureReleases.map((r) => Date.parse(r.createdAt)).filter(Number.isFinite).sort((a, b) => a - b);
