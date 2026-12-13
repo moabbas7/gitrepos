@@ -16,6 +16,7 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync,
 import { dirname, join } from "node:path";
 import { ImageResponse } from "next/og";
 import { compactNumber } from "@/lib/format";
+import { ogFonts } from "@/lib/og/fonts";
 import { optimizePng } from "@/lib/og/optimize";
 import { OG_SIZE, OG_TEMPLATE_VERSION, PageOg, RepoOg, type PageOgProps, type RepoOgProps } from "@/lib/og/templates";
 import { ogSafe, ogSafeText } from "@/lib/og/text";
@@ -101,18 +102,6 @@ export function latestRows(site: Site): ExportRow[] {
 // OG images
 // ---------------------------------------------------------------------------
 
-let fonts: { name: string; data: Buffer; weight: 400 | 500 | 600; style: "normal" }[] | null = null;
-function ogFonts() {
-  if (!fonts) {
-    const f = (p: string) => readFileSync(join("node_modules/@fontsource", p));
-    fonts = [
-      { name: "Geist", data: f("geist/files/geist-latin-400-normal.woff"), weight: 400, style: "normal" },
-      { name: "Geist", data: f("geist/files/geist-latin-600-normal.woff"), weight: 600, style: "normal" },
-      { name: "JetBrains Mono", data: f("jetbrains-mono/files/jetbrains-mono-latin-500-normal.woff"), weight: 500, style: "normal" },
-    ];
-  }
-  return fonts;
-}
 const LOGO = `data:image/png;base64,${readFileSync(join(PUBLIC, "logo.png")).toString("base64")}`;
 
 /** Coarse star count for OG images: exact below 100, "520+" below 1,000, compact above. */

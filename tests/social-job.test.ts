@@ -1,0 +1,289 @@
+/**
+ * The carousel job's moving parts against the real schema (node:sqlite) and a mocked Buffer API:
+ * storing posts, the repeat history, re-checks before pushing, Buffer payloads and rollback,
+ * skip-post, and the slide-image branch.
+ */
+import { mkdtempSync, readdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import { applyMigrations, sqliteDb } from "@/lib/db/sqlite";
+import { BufferClient, pushToChannels } from "@/lib/social/buffer";
+import { ukDay } from "@/lib/social/schedule";
+import { getPost, insertPost, postedHistory, updatePost } from "@/lib/social/store";
+import { recheckReason, skipPost } from "../jobs/social";
+import { addPostImages, expiredPosts, slideUrl, waitForUrls } from "../jobs/lib/social-branch";
+import { cumulativeSpark, dailyOrder, windowGain } from "../jobs/lib/social-data";
+import type { MetaCache } from "../jobs/lib/types";
+
+const NOW = new Date("2026-12-14T03:00:00Z");
+
+function db() {
+  const d = sqliteDb();
+  applyMigrations(d);
+  return d;
+}
+
+async function addRepo(d: ReturnType<typeof db>, id: number, over: Record<string, string | number | null> = {}) {
+  const row: Record<string, string | number | null> = {
+    id,
+    owner: `o${id}`,
+    name: `r${id}`,
+    full_name: `o${id}/r${id}`,
+    description: "Syncs your notes across devices and works offline",
+    stars: 1000,
+    is_spam: 0,
+    updated_at: NOW.toISOString(),
+    ...over,
+  };
+  const cols = Object.keys(row);
+  await d.run(`INSERT INTO repos (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`, cols.map((c) => row[c]));
+}
+
+const freshCache = (ids: number[], score = 0): MetaCache =>
+  Object.fromEntries(ids.map((id) => [id, { id, spam: { checkedAt: NOW.toISOString(), level: score >= 4 ? "review" : "ok", score, signals: [] } }])) as unknown as MetaCache;
+
+describe("social_posts store", () => {
+  it("inserts a slot once, updates with a status guard, and feeds the repeat history", async () => {
+    const d = db();
+    const p = { id: "daily-2026-12-14-0621", kind: "daily" as const, slotAt: new Date("2026-12-14T06:21:00Z"), status: "generated" as const, repos: [{ id: 1, fullName: "o1/r1" }], caption: "c", copySource: "template" as const };
+    expect(await insertPost(d, p, NOW)).toBe(true);
+    expect(await insertPost(d, { ...p, caption: "other" }, NOW)).toBe(false);
+    expect((await getPost(d, p.id))!.caption).toBe("c");
+
+    expect(await updatePost(d, p.id, { status: "pushed", bufferIds: { ch: "b1" } }, { expect: ["generated"] })).toBe(true);
+    expect(await updatePost(d, p.id, { status: "pushed" }, { expect: ["generated"] })).toBe(false); // already moved on
+    expect((await getPost(d, p.id))!.bufferIds).toEqual({ ch: "b1" });
+
+    await insertPost(d, { id: "daily-2026-12-13-2027", kind: "daily", slotAt: new Date("2026-12-13T20:27:00Z"), status: "skipped", repos: [{ id: 9, fullName: "o9/r9" }] }, NOW);
+    const h = await postedHistory(d, new Date("2026-12-14T20:27:00Z"), 14, ukDay);
+    expect(h.map((x) => x.repoId)).toEqual([1]); // skipped posts don't count as posted
+    expect(h[0].ukDay).toBe("2026-12-14");
+  });
+
+  it("rejects unknown statuses and kinds", async () => {
+    const d = db();
+    await expect(insertPost(d, { id: "x", kind: "daily", slotAt: NOW, status: "weird" as never })).rejects.toThrow();
+    await expect(insertPost(d, { id: "x", kind: "monthly" as never, slotAt: NOW, status: "generated" })).rejects.toThrow();
+  });
+});
+
+describe("re-check before pushing", () => {
+  it("blocks a post whose repo was hidden, blocklisted, rescored or never scored", async () => {
+    const d = db();
+    for (const id of [1, 2, 3]) await addRepo(d, id);
+    const repos = [1, 2, 3].map((id) => ({ id, fullName: `o${id}/r${id}` }));
+    const data = { hist: {}, cache: freshCache([1, 2, 3]) };
+    expect(await recheckReason(d, data, null, repos, NOW)).toBeNull();
+
+    await d.run("INSERT INTO repo_blocklist (full_name, repo_id, action, reason, created_at) VALUES ('o2/r2', 2, 'hide', 'lure', ?)", [NOW.toISOString()]);
+    expect(await recheckReason(d, data, null, repos, NOW)).toMatch(/hidden since generation: o2\/r2/);
+
+    await d.run("DELETE FROM repo_blocklist");
+    await d.run("UPDATE repos SET is_spam = 1 WHERE id = 3");
+    expect(await recheckReason(d, data, null, repos, NOW)).toMatch(/o3\/r3/);
+
+    await d.run("UPDATE repos SET is_spam = 0 WHERE id = 3");
+    expect(await recheckReason(d, { hist: {}, cache: { ...freshCache([1, 2]), ...freshCache([3], 4) } }, null, repos, NOW)).toMatch(/o3\/r3: spam score 4/);
+    expect(await recheckReason(d, { hist: {}, cache: freshCache([1, 2]) }, null, repos, NOW)).toMatch(/o3\/r3: no fresh spam verdict/);
+    const stale = { 3: { id: 3, spam: { checkedAt: "2026-11-01T00:00:00Z", level: "ok", score: 0, signals: [] } } } as unknown as MetaCache;
+    expect(await recheckReason(d, { hist: {}, cache: { ...freshCache([1, 2]), ...stale } }, null, repos, NOW)).toMatch(/no fresh spam verdict/);
+  });
+
+  it("an 'allow' entry lets a hand-checked repo through", async () => {
+    const d = db();
+    await addRepo(d, 1);
+    await d.run("INSERT INTO repo_blocklist (full_name, repo_id, action, reason, created_at) VALUES ('o1/r1', 1, 'allow', 'checked', ?)", [NOW.toISOString()]);
+    expect(await recheckReason(d, { hist: {}, cache: {} }, null, [{ id: 1, fullName: "o1/r1" }], NOW)).toBeNull();
+  });
+});
+
+describe("candidate data", () => {
+  it("orders by Trending Today, then tops up from Trending Week", async () => {
+    const d = db();
+    const ins = (period: string, ids: number[]) =>
+      d.run("INSERT INTO rankings (list_type, period, language, payload, item_count, computed_at) VALUES ('trending', ?, 'all', ?, ?, ?)", [period, JSON.stringify(ids.map((id) => ({ id }))), ids.length, NOW.toISOString()]);
+    await ins("today", [3, 1]);
+    await ins("week", [1, 7, 3, 8]);
+    expect(await dailyOrder(d)).toEqual([3, 1, 7, 8]);
+  });
+
+  it("window gains and the cumulative recap spark come from star history", () => {
+    const t = (iso: string) => Date.parse(iso) / 1000;
+    const pts = [
+      [t("2026-12-12T00:00:00Z"), 100],
+      [t("2026-12-15T00:00:00Z"), 400],
+      [t("2026-12-18T07:00:00Z"), 1000],
+    ] as never;
+    const from = new Date("2026-12-12T00:00:00Z");
+    const to = new Date("2026-12-18T07:00:00Z");
+    expect(windowGain(pts, from, to)).toBe(900);
+    const s = cumulativeSpark(pts, from, to);
+    expect(s[0]).toBe(0);
+    expect(s.at(-1)).toBe(900);
+    for (let i = 1; i < s.length; i++) expect(s[i]).toBeGreaterThanOrEqual(s[i - 1]); // never dips
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Buffer (mocked GraphQL)
+// ---------------------------------------------------------------------------
+
+const SCHEMA = {
+  CreatePostInput: { inputFields: ["text!", "channelId!", "schedulingType!", "mode!", "dueAt", "assets!", "metadata", "needsApproval"].map(f) },
+  ImageAssetInput: { inputFields: ["id", "url", "metadata"].map(f) },
+  InstagramPostMetadataInput: { inputFields: ["type!", "shouldShareToFeed!", "firstComment"].map(f) },
+  TikTokPostMetadataInput: { inputFields: ["title", "isAiGenerated"].map(f) },
+};
+function f(s: string) {
+  return { name: s.replace("!", ""), type: { kind: s.endsWith("!") ? "NON_NULL" : "SCALAR" } };
+}
+
+function bufferMock(opts: { failOn?: string; deleteMsg?: string } = {}) {
+  const created: Record<string, unknown>[] = [];
+  const deleted: string[] = [];
+  let n = 0;
+  const fetchImpl = vi.fn(async (_url: string, init?: RequestInit) => {
+    const { query, variables } = JSON.parse(String(init!.body)) as { query: string; variables: { input: Record<string, unknown> } };
+    const ok = (data: unknown) => new Response(JSON.stringify({ data }), { status: 200 });
+    if (query.includes("__type(")) return ok(SCHEMA);
+    if (query.includes("createPost")) {
+      if (opts.failOn && variables.input.channelId === opts.failOn) return ok({ createPost: { __typename: "InvalidInputError", message: "Too many images" } });
+      created.push(variables.input);
+      return ok({ createPost: { __typename: "PostActionSuccess", post: { id: `p${++n}` } } });
+    }
+    if (query.includes("deletePost")) {
+      deleted.push(String(variables.input.id));
+      return ok({ deletePost: opts.deleteMsg ? { __typename: "NotFoundError", message: opts.deleteMsg } : { __typename: "DeletePostSuccess", id: variables.input.id } });
+    }
+    if (query.includes("organizations")) return ok({ account: { organizations: [{ id: "org1", name: "Me" }] } });
+    if (query.includes("channels")) return ok({ channels: [{ id: "ig1", name: "gitrepos.si", service: "instagram" }] });
+    return new Response("{}", { status: 400 });
+  });
+  const client = new BufferClient({ apiKey: "k", fetchImpl: fetchImpl as unknown as typeof fetch, sleep: async () => {} });
+  return { client, created, deleted, fetchImpl };
+}
+
+const post = {
+  text: "Caption",
+  dueAt: new Date("2026-12-14T06:21:00Z"),
+  imageUrls: ["https://raw.githubusercontent.com/x/y/social/posts/a/01.png", "https://raw.githubusercontent.com/x/y/social/posts/a/02.png"],
+  title: "5 GitHub repos worth a look today",
+  altTexts: ["Cover", "Repo 1"],
+};
+
+describe("Buffer client", () => {
+  it("builds a scheduled Instagram carousel and a TikTok photo post from the live schema", async () => {
+    const { client, created } = bufferMock();
+    const ids = await pushToChannels(client, [{ id: "ig1", service: "instagram" }, { id: "tt1", service: "tiktok" }], post);
+    expect(ids).toEqual({ ig1: "p1", tt1: "p2" });
+    expect(created[0]).toMatchObject({
+      text: "Caption",
+      channelId: "ig1",
+      mode: "customScheduled",
+      schedulingType: "automatic",
+      dueAt: "2026-12-14T06:21:00.000Z",
+      metadata: { instagram: { type: "post", shouldShareToFeed: true } },
+    });
+    expect(created[0].assets).toEqual([
+      { image: { url: post.imageUrls[0], metadata: { altText: "Cover" } } },
+      { image: { url: post.imageUrls[1], metadata: { altText: "Repo 1" } } },
+    ]);
+    expect(created[1].metadata).toEqual({ tiktok: { title: post.title } });
+  });
+
+  it("rolls back channels already created when a later one fails", async () => {
+    const { client, deleted } = bufferMock({ failOn: "tt1" });
+    await expect(pushToChannels(client, [{ id: "ig1", service: "instagram" }, { id: "tt1", service: "tiktok" }], post)).rejects.toThrow(/Too many images/);
+    expect(deleted).toEqual(["p1"]);
+  });
+
+  it("refuses to guess when the schema requires a field we don't set", async () => {
+    const { client, fetchImpl } = bufferMock();
+    const real = fetchImpl.getMockImplementation()!;
+    fetchImpl.mockImplementation(async (u: string, init?: RequestInit) => {
+      if (String(init!.body).includes("__type(")) {
+        const s = structuredClone(SCHEMA);
+        s.CreatePostInput.inputFields.push(f("organizationId!"));
+        return new Response(JSON.stringify({ data: s }), { status: 200 });
+      }
+      return real(u, init);
+    });
+    await expect(client.buildInput({ channel: { id: "ig1", service: "instagram" }, ...post })).rejects.toThrow(/organizationId/);
+  });
+
+  it("reports a bad key clearly and retries a rate limit", async () => {
+    const bad = new BufferClient({ apiKey: "k", fetchImpl: (async () => new Response("", { status: 401 })) as unknown as typeof fetch });
+    await expect(bad.channels()).rejects.toThrow(/API key/);
+    let calls = 0;
+    const limited = new BufferClient({
+      apiKey: "k",
+      sleep: async () => {},
+      fetchImpl: (async () =>
+        ++calls === 1
+          ? new Response("", { status: 429, headers: { "retry-after": "1" } })
+          : new Response(JSON.stringify({ data: { account: { organizations: [] } } }), { status: 200 })) as unknown as typeof fetch,
+    });
+    expect(await limited.channels()).toEqual([]);
+    expect(calls).toBe(2);
+  });
+});
+
+describe("skip-post", () => {
+  it("deletes a pushed post from every Buffer channel and marks it skipped", async () => {
+    const d = db();
+    await insertPost(d, { id: "daily-2026-12-14-0621", kind: "daily", slotAt: new Date("2026-12-14T06:21:00Z"), status: "generated" }, NOW);
+    await updatePost(d, "daily-2026-12-14-0621", { status: "pushed", bufferIds: { ig1: "p1", tt1: "p2" } });
+    const { client, deleted } = bufferMock();
+    const msg = await skipPost(d, "daily-2026-12-14-0621", "wrong repo", client, NOW);
+    expect(deleted).toEqual(["p1", "p2"]);
+    expect(msg).toMatch(/removed from Buffer/);
+    const row = await getPost(d, "daily-2026-12-14-0621");
+    expect(row!.status).toBe("skipped");
+    expect(row!.error).toBe("skip-post: wrong repo");
+    // Running it again is harmless (Buffer says the post is gone).
+    const again = bufferMock({ deleteMsg: "Post not found" });
+    await expect(skipPost(d, "daily-2026-12-14-0621", "again", again.client, NOW)).resolves.toMatch(/marked skipped/);
+  });
+
+  it("pre-marks a slot that isn't generated yet, and rejects ids that aren't slots", async () => {
+    const d = db();
+    expect(await skipPost(d, "weekly-2026-12-18", "holiday", null, NOW)).toMatch(/won't be generated/);
+    expect((await getPost(d, "weekly-2026-12-18"))!.status).toBe("skipped");
+    expect(await insertPost(d, { id: "weekly-2026-12-18", kind: "weekly", slotAt: NOW, status: "generated" }, NOW)).toBe(false);
+    await expect(skipPost(d, "weekly-2026-12-17", "x", null, NOW)).rejects.toThrow(/not a post id/);
+  });
+
+  it("refuses to mark a Buffer post skipped without the key (it would still publish)", async () => {
+    const d = db();
+    await insertPost(d, { id: "daily-2026-12-14-0621", kind: "daily", slotAt: NOW, status: "generated" }, NOW);
+    await updatePost(d, "daily-2026-12-14-0621", { status: "pushed", bufferIds: { ig1: "p1" } });
+    await expect(skipPost(d, "daily-2026-12-14-0621", "x", null, NOW)).rejects.toThrow(/BUFFER_API_KEY/);
+    expect((await getPost(d, "daily-2026-12-14-0621"))!.status).toBe("pushed");
+  });
+});
+
+describe("slide images (social branch)", () => {
+  it("builds raw.githubusercontent URLs and prunes posts older than 14 days", () => {
+    expect(slideUrl("daily-2026-12-14-0621", 0, "moabbas7/gitrepos", "social")).toBe(
+      "https://raw.githubusercontent.com/moabbas7/gitrepos/social/posts/daily-2026-12-14-0621/01.png",
+    );
+    expect(expiredPosts(["daily-2026-11-29-0621", "daily-2026-12-01-0621", "weekly-2026-12-11", "junk"], NOW)).toEqual(["daily-2026-11-29-0621"]);
+  });
+
+  it("writes numbered slides and drops expired folders", () => {
+    const dir = mkdtempSync(join(tmpdir(), "social-"));
+    addPostImages("daily-2026-11-20-0621", [Buffer.from("a")], new Date("2026-11-20T00:00:00Z"), dir);
+    const urls = addPostImages("daily-2026-12-14-0621", [Buffer.from("a"), Buffer.from("b")], NOW, dir);
+    expect(urls).toHaveLength(2);
+    expect(readdirSync(join(dir, "posts"))).toEqual(["daily-2026-12-14-0621"]);
+    expect(readdirSync(join(dir, "posts", "daily-2026-12-14-0621"))).toEqual(["01.png", "02.png"]);
+  });
+
+  it("only pushes once every URL serves a PNG", async () => {
+    const png = vi.fn(async () => new Response(null, { status: 200, headers: { "content-type": "image/png" } }));
+    expect(await waitForUrls(["u1", "u2"], { fetchImpl: png as unknown as typeof fetch, delayMs: 0 })).toBeNull();
+    const missing = vi.fn(async () => new Response(null, { status: 404, headers: { "content-type": "text/plain" } }));
+    expect(await waitForUrls(["u1"], { fetchImpl: missing as unknown as typeof fetch, tries: 2, delayMs: 0 })).toMatch(/not reachable.*404/);
+  });
+});

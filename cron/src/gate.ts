@@ -1,5 +1,5 @@
 /**
- * Backup-cron gate for hourly/metadata/daily (runs in Actions with Node's built-in TypeScript
+ * Backup-cron gate for hourly/metadata/daily/social (runs in Actions with Node's built-in TypeScript
  * support, no npm install):  node cron/src/gate.ts <workflow.yml>
  *
  * workflow_dispatch runs (the gitrepos-cron Worker, hide-repo, manual) always proceed. A GitHub

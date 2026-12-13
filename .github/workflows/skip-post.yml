@@ -1,0 +1,53 @@
+name: skip-post
+
+# Stop a carousel from going out: removes it from every Buffer channel and marks it skipped, so it
+# is never regenerated. Works on a slot that isn't generated yet too (it then never will be).
+#   Actions -> skip-post -> Run workflow, or:
+#   gh workflow run skip-post.yml -f post_id=daily-2026-12-14-0621 -f reason="wrong repo"
+# Post ids: daily-YYYY-MM-DD-HHMM (UK time, e.g. 0621 / 2027) or weekly-YYYY-MM-DD (the Friday).
+on:
+  workflow_dispatch:
+    inputs:
+      post_id:
+        description: "Post id, e.g. daily-2026-12-14-0621 or weekly-2026-12-18"
+        required: true
+        type: string
+      reason:
+        description: "Why (kept with the post)"
+        required: false
+        type: string
+
+concurrency:
+  group: social
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  BUFFER_API_KEY: ${{ secrets.BUFFER_API_KEY }}
+  CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+  CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+  D1_DATABASE_ID: ${{ secrets.D1_DATABASE_ID }}
+
+jobs:
+  skip:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Pre-flight checks (secrets, D1, migrations)
+        run: npx tsx scripts/preflight.ts
+      - name: Skip the post
+        # Inputs go through env vars, never straight into the shell script.
+        env:
+          POST_ID: ${{ inputs.post_id }}
+          REASON: ${{ inputs.reason }}
+        run: npx tsx jobs/social.ts skip "$POST_ID" --reason "$REASON"

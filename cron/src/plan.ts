@@ -8,14 +8,63 @@
  * Worker tick catches up on the next one and a backup GitHub cron run fills the same slot.
  */
 
-export type Workflow = "hourly.yml" | "metadata.yml" | "daily.yml";
+export type Workflow = "hourly.yml" | "metadata.yml" | "daily.yml" | "social.yml";
 
-/** Highest priority first: daily and metadata run rarely, hourly gets the next free tick. */
-export const WORKFLOWS: readonly Workflow[] = ["daily.yml", "metadata.yml", "hourly.yml"];
+/** Workflows sharing the `data-branch` concurrency group (one running + one pending at most). */
+export const DATA_WORKFLOWS: readonly Workflow[] = ["daily.yml", "metadata.yml", "hourly.yml"];
+
+/**
+ * Highest priority first: daily and metadata run rarely, hourly gets the next free tick. The
+ * carousel workflow (own `social` concurrency group) comes last, so it never delays the data.
+ */
+export const WORKFLOWS: readonly Workflow[] = [...DATA_WORKFLOWS, "social.yml"];
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
+
+/**
+ * Carousel post times, UK local (Europe/London, follows GMT/BST). Must match config/social.json
+ * (a test checks). social.yml is dispatched 3 h and 1.5 h before each post.
+ */
+export const SOCIAL_POSTS = { daily: ["06:21", "20:27"], weekly: { weekday: 5 /* Fri */, time: "10:41" } } as const;
+export const SOCIAL_LEADS_MIN = [180, 90] as const;
+
+/** UK offset from UTC at an instant, in ms (0 in GMT, 3,600,000 in BST). */
+function ukOffsetMs(d: Date): number {
+  const p = Object.fromEntries(
+    new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/London", hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric" })
+      .formatToParts(d)
+      .map((x) => [x.type, x.value]),
+  );
+  const local = Date.UTC(Number(p.year), Number(p.month) - 1, Number(p.day), Number(p.hour), Number(p.minute));
+  return local - Math.floor(d.getTime() / MIN) * MIN;
+}
+
+/** UK local wall time -> UTC instant. */
+export function ukWallToUtc(y: number, m: number, d: number, hh: number, mm: number): Date {
+  const guess = Date.UTC(y, m - 1, d, hh, mm);
+  const first = guess - ukOffsetMs(new Date(guess));
+  return new Date(guess - ukOffsetMs(new Date(first)));
+}
+
+/** Dispatch instants for social.yml on the UK days around `now` (sorted). */
+export function socialDispatchTimes(now: Date): Date[] {
+  const off = ukOffsetMs(now);
+  const ukToday = new Date(now.getTime() + off);
+  const out: number[] = [];
+  for (let back = -1; back <= 1; back++) {
+    const day = new Date(Date.UTC(ukToday.getUTCFullYear(), ukToday.getUTCMonth(), ukToday.getUTCDate() + back));
+    const times: string[] = [...SOCIAL_POSTS.daily];
+    if (day.getUTCDay() === SOCIAL_POSTS.weekly.weekday) times.push(SOCIAL_POSTS.weekly.time);
+    for (const t of times) {
+      const [hh, mm] = t.split(":").map(Number);
+      const at = ukWallToUtc(day.getUTCFullYear(), day.getUTCMonth() + 1, day.getUTCDate(), hh, mm).getTime();
+      for (const lead of SOCIAL_LEADS_MIN) out.push(at - lead * MIN);
+    }
+  }
+  return out.sort((a, b) => a - b).map((t) => new Date(t));
+}
 
 /** Start of the slot that `now` falls in (the latest slot start <= now). */
 export function slotStart(wf: Workflow, now: Date): Date {
@@ -28,6 +77,9 @@ export function slotStart(wf: Workflow, now: Date): Date {
   } else if (wf === "metadata.yml") {
     // 00:40, 06:40, 12:40, 18:40
     s = Math.floor((t - 40 * MIN) / (6 * HOUR)) * 6 * HOUR + 40 * MIN;
+  } else if (wf === "social.yml") {
+    // 3 h and 1.5 h before each carousel post (UK local time)
+    s = Math.max(...socialDispatchTimes(now).map((d) => d.getTime()).filter((x) => x <= t));
   } else {
     // 01:20 daily (after the 00:40 metadata refresh, so star history covers midnight)
     s = dayStart + 80 * MIN;
@@ -77,12 +129,14 @@ export interface PlanOptions {
 }
 
 /**
- * At most one dispatch per tick. Never dispatches while any data-branch run is waiting behind
- * another: GitHub keeps one pending run per concurrency group and a new one would cancel it.
+ * At most one dispatch per tick. Never dispatches a data-branch workflow while any data-branch run
+ * is waiting behind another: GitHub keeps one pending run per concurrency group and a new one
+ * would cancel it. social.yml (own group) only waits for its own runs.
  */
 export function plan(now: Date, runs: readonly RunInfo[], opts: PlanOptions = {}): Plan {
   const ours = runs.filter((r) => (WORKFLOWS as readonly string[]).includes(r.workflow));
-  const active = ours.filter(isActive);
+  // Only data-branch runs count for the queue rule; social.yml has its own concurrency group.
+  const active = ours.filter((r) => (DATA_WORKFLOWS as readonly string[]).includes(r.workflow) && isActive(r));
   const decisions: Decision[] = [];
   let dispatch: Workflow | null = null;
 
@@ -97,7 +151,7 @@ export function plan(now: Date, runs: readonly RunInfo[], opts: PlanOptions = {}
 
     if (!due) decisions.push({ workflow: wf, action: "idle", reason: "slot already run" });
     else if (mine.some(isActive)) decisions.push({ workflow: wf, action: "skip", reason: `${why}, but a run is already queued or in progress` });
-    else if (active.length >= 2) decisions.push({ workflow: wf, action: "skip", blocked: true, reason: `${why}, but another run is already waiting in the data-branch queue` });
+    else if (wf !== "social.yml" && active.length >= 2) decisions.push({ workflow: wf, action: "skip", blocked: true, reason: `${why}, but another run is already waiting in the data-branch queue` });
     else if (dispatch) decisions.push({ workflow: wf, action: "skip", reason: `${why}; one dispatch per tick (${dispatch} first)` });
     else {
       dispatch = wf;

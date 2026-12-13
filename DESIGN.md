@@ -253,3 +253,15 @@ There are no drop shadows, no hard offset shadows and no borders thicker than 1p
 7. Check reduced motion, no CLS, and AA contrast: white/50 is the lowest grey for content.
 
 Example prompt: *"Build a stats row for a repo page in GitRepos v2: four level-1 glass tiles with white/8 hairlines, mono numbers wrapped in CountUp (the first one in gradient text), white/50 mono captions, +today shown with GrowthPill; heading 'Stats' in Geist 28/600 with a white/64 lead 'Updated hourly'."*
+
+## 10. Instagram carousels
+
+Slides for @gitrepos.si (`lib/social/slides.tsx`, rendered with satori through `next/og`, like the OG images). Copy rules are in `brand/content-guide.md`.
+
+- **Canvas:** 1080×1350 PNG (4:5), `#07070B` with two brand-gradient glows at the canvas edges (10–35%), 80px padding (920px content width). Only the three brand colours plus white opacities, exactly as in §2.
+- **Type:** Geist 600 for headlines (cover 128 → 76px down a size ladder, −4.5% tracking), Inter for body copy, JetBrains Mono 500 for eyebrows, `owner/name`, pills and URLs. All of these are bundled fonts, so text is reduced to Latin before rendering (`ogSafeText`) and nothing is downloaded mid-render.
+- **Footer on every slide:** logo (`brand/logo.png`), `@gitrepos.si`, and slide dots with the current one in gradient.
+- **Cover:** mono eyebrow (`TRENDING ON GITHUB · 14 DEC 2026` / `THIS WEEK'S TOP 10 · SAT 12 DEC – FRI 18 DEC`), a list-style headline with the number first and 1–2 words in gradient text, a white/64 sub line, then the avatar row with "SWIPE –".
+- **Repo slide:** rank in gradient, avatar (monogram fallback), mono `owner/` and name, a one-line summary, 2–3 points, pills (★ stars, ▲ +gained, language), a sparkline (stars per day for dailies, cumulative since Saturday for the recap), up to 4 topic tags and `github.com/owner/name`.
+- **CTA slide:** "Comment **LINK** for every link", the site address, "Follow @gitrepos.si" and the promote offer on a `brand-veiled` pill (white on gradient needs the veil, §2).
+- **Fitting:** text never overflows. Each block steps down a size ladder, then clamps with "…" (`lib/social/fit.ts`). Long names break after `-`, `_`, `.` or `/`.

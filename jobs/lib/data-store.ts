@@ -62,9 +62,9 @@ export class DataStore {
   }
 }
 
-const git = (cwd: string, ...args: string[]) => gitEnv(cwd, {}, ...args);
+export const git = (cwd: string, ...args: string[]) => gitEnv(cwd, {}, ...args);
 
-function gitEnv(cwd: string, extraEnv: Record<string, string>, ...args: string[]) {
+export function gitEnv(cwd: string, extraEnv: Record<string, string>, ...args: string[]) {
   return execFileSync("git", args, { cwd, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, ...extraEnv } })
     .toString()
     .trim();
@@ -108,7 +108,16 @@ export function publishDataBranch(message: string) {
     "# GitRepos data branch\n\nMachine-written by GitHub Actions. Force-pushed as a single commit; do not edit.\n" +
       "Trend counts derived from GH Archive (https://www.gharchive.org). Our computed counts are CC0.\n",
   );
-  git(dir, "checkout", "--orphan", `data-${Date.now()}`);
+  forcePushSingleCommit(dir, config.dataBranch, message);
+}
+
+/**
+ * Replaces `branch` on origin with ONE commit of `dir`'s current contents (a git worktree), so
+ * deleted files really free space and history never grows. Used for the `data` branch and the
+ * `social` branch (carousel images) — never for main. Retries once on a transient push failure.
+ */
+export function forcePushSingleCommit(dir: string, branch: string, message: string) {
+  git(dir, "checkout", "--orphan", `${branch}-${Date.now()}`);
   git(dir, "add", "-A");
   git(dir, "-c", "user.name=gitrepos-bot", "-c", "user.email=actions@users.noreply.github.com", "commit", "--quiet", "-m", message);
   // Auth header via GIT_CONFIG_* env vars (never on the command line, so it can't leak into error
@@ -126,8 +135,8 @@ export function publishDataBranch(message: string) {
   }
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      gitEnv(dir, authEnv, "push", "--force", "origin", `HEAD:refs/heads/${config.dataBranch}`);
-      console.log(`[data] published ${config.dataBranch}: ${message}`);
+      gitEnv(dir, authEnv, "push", "--force", "origin", `HEAD:refs/heads/${branch}`);
+      console.log(`[git] published ${branch}: ${message}`);
       return;
     } catch (e) {
       if (attempt === 1) throw e;

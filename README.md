@@ -58,11 +58,12 @@ Everything runs on free tiers that don't need a credit card: **Cloudflare Worker
 | `snapshot` | daily 01:20 (Worker) | Daily file from star history, `repo_daily` rows, `ranking_history` | ~6k |
 | `rollup-and-prune` | daily, after snapshot | Delete hourly files >48h and daily files >35d. Prune `repo_daily` >400d, stale repos and old `job_runs`. Recompute topics | ~1–6k |
 | `summaries` | daily, after prune | Gemini summaries for the top 40 repos and template summaries for the rest. Never fails | ≤1k |
+| `social` | 3 h and 1.5 h before each carousel post (Worker, UK time) | Generate the next Instagram carousel, schedule it in Buffer, re-check queued posts (see "Instagram carousels") | ~10 |
 | `digests` | daily, after summaries | Weekly digest for the last full ISO week, monthly for the last full month, if missing and fully covered by tracking. Gemini intro, template fallback | ≤2 |
 
 **Reliable schedule.** GitHub's own cron skipped most "hourly" runs (6 runs in ~30 h). The small `gitrepos-cron` Worker (`cron/`) runs a Cron Trigger every 10 minutes on Workers Free and starts the workflows with `workflow_dispatch`:
-- **Slots:** hourly from :05, metadata at 00:40 / 06:40 / 12:40 / 18:40, daily at 01:20 (UTC). A slot stays due until a run of that workflow exists for it, so a missed tick catches up on the next one. Cancelled and deploy-only runs don't count.
-- **No double runs:** a workflow that's already queued or running is skipped, and nothing is dispatched while another run is waiting in the shared `data-branch` queue (GitHub keeps only one waiting run per group, so a new one would cancel it). At most one dispatch per tick, daily → metadata → hourly.
+- **Slots:** hourly from :05, metadata at 00:40 / 06:40 / 12:40 / 18:40, daily at 01:20 (UTC). `social` 3 h and 1.5 h before each carousel post (UK local time, follows GMT/BST). A slot stays due until a run of that workflow exists for it, so a missed tick catches up on the next one. Cancelled and deploy-only runs don't count.
+- **No double runs:** a workflow that's already queued or running is skipped, and nothing is dispatched while another run is waiting in the shared `data-branch` queue (GitHub keeps only one waiting run per group, so a new one would cancel it). At most one dispatch per tick, daily → metadata → hourly → social. `social` has its own `social` concurrency group, so it never waits in or disturbs the `data-branch` queue.
 - **GitHub cron stays as a backup** (hourly :47, metadata :55, daily 01:50). Each workflow's first job, `gate` (`cron/src/gate.ts`), ends a `schedule` run straight away when the Worker already covered the slot. The `data-branch` concurrency group sits on the main job, so the gate never waits in the queue.
 - **Honest "updated X ago":** each tick reads `https://gitrepos.dpdns.org/status.json` (`SITE_URL` in `cron/wrangler.jsonc`). If the data is more than 2.5 h old, the Worker logs `stale` and re-dispatches hourly (at most every 50 min) even mid-slot. The site itself computes the age in the browser (see "Requests and size").
 - **Logs:** every decision goes to Workers Logs. Dispatches, errors, blocked skips and stale alerts also go to the D1 `dispatch_log` table (kept 14 days). `https://gitrepos-cron.gitrepos.workers.dev/health` shows the token status, the last dispatch, the site's data age and the last 20 log rows.
@@ -230,6 +231,46 @@ Every public page is prerendered from `.data/site.json` at build time. Pages nev
 - **`config/promote-results.json`** (you edit): recent average views, reach and engagement rate for Stories and Reels. Numbers left `null` aren't shown, and the Results section stays hidden while all of them are `null`.
 - All three files are read at build time, so a commit to `main` goes live with the next hourly build. `npm test` validates them.
 
+## Instagram carousels
+
+Branded 1080×1350 carousels for [@gitrepos.si](https://www.instagram.com/gitrepos.si/), generated from the live rankings and scheduled through Buffer. Copy rules: `brand/content-guide.md`. Slide design: DESIGN.md §10.
+
+- **When** (`config/social.json`, UK local time):
+  - daily at 06:21 and 20:27: cover + 5 repos + CTA (7 slides);
+  - Friday 10:41: weekly recap, cover + 10 repos + CTA (12 slides).
+- **Which repos.**
+  - **Dailies:** the Trending Today list, topped up from Trending Week.
+  - **Recap:** the top gainers from Saturday 00:00 UK to generation time, from star history.
+  - **Always 5 or 10:** if fewer safe repos are left, the slot is skipped and logged. The safety rules are never relaxed.
+  - **Never posted:**
+    - spam-hidden or blocklisted repos
+    - spam score 4–5, or no spam verdict from the last 7 days (unscored repos are scored live)
+    - archived, fork or empty repos
+    - anything matching the carousel content filter (adult, gambling, piracy)
+    - anything without a usable summary
+  - **No repeats:** a repo isn't reposted within 14 days. The recap is exempt, and posts on the same UK day never share a repo.
+- **Copy.**
+  - **Gemini** writes the hook, the cover headline, the slide lines and the caption paragraphs, and picks the headline angle. "5 repos that can make you money" is only allowed when every repo is about earning.
+  - **Checks:** everything is checked against the guide: the number comes first, no "star" words, no emojis, no URLs, the CTA "Comment LINK for every link.", and exactly 5 approved hashtags.
+  - **Fallback:** if any check fails, or Gemini is slow or down, the template copy is used. It is just as strict and uses only the safe angles.
+- **How it runs** (`jobs/social.ts`, workflow `social.yml`):
+  1. **About 3 h before** a post: select, write the copy, render, then validate the caption and slides. The PNGs go to the orphan **`social` branch** (one force-pushed commit, 14 days kept), served at `raw.githubusercontent.com/<repo>/social/posts/<post-id>/NN.png`. The post is stored in D1 `social_posts`.
+  2. **Push:** before anything goes out, every repo is re-checked against the blocklist, spam guard and content filter, and each image URL must serve a PNG. Then the post is created in Buffer as a scheduled post on each channel in `config/social.json`. If one channel fails, the posts already created are deleted, so nothing half-pushed stays in Buffer.
+  3. **About 1.5 h before:** a second run retries anything that failed and re-checks queued posts. A post whose repo was hidden in the meantime is deleted from Buffer.
+  4. **If something breaks,** the slot is skipped cleanly (`failed`, then `missed`) and nothing broken is posted. Each phase logs a `job_runs` row (`social:generate`, `social:push`, `social:skip`) with what it did, and a run summary.
+- **Skip a post:** **Actions → skip-post → Run workflow** with the post id, e.g. `daily-2026-12-14-0621` (UK time) or `weekly-2026-12-18`. It removes the post from every Buffer channel and marks it `skipped`. A slot that isn't generated yet is pre-marked and never generated.
+- **Preview locally:** `npm run social:sample` renders 2 dailies and a recap from the live data into `.data/social-samples/` (read-only: remote D1 via wrangler, star history from the `data` branch). Add `GEMINI_API_KEY` to `.env.local` for AI copy.
+
+### Buffer setup (one time)
+
+1. **Connect @gitrepos.si in Buffer.** It must be an Instagram **Business or Creator** account, so Buffer publishes automatically. Personal profiles only get reminders.
+2. **Create the API key:** <https://publish.buffer.com> → **Settings → API** → **Create a new API key**, then copy it. Don't paste it anywhere else.
+3. **Store it as a GitHub secret:** repo → **Settings → Secrets and variables → Actions → New repository secret**. Name it `BUFFER_API_KEY` and paste the key as the value.
+4. **Find your channels:** **Actions → social → Run workflow** with **dry_run** ticked. The run summary lists your Buffer channels (id, service, name) and checks Buffer's live API schema. Nothing is created.
+5. **Pick the channels:** put the ids you want into `config/social.json` → `"channels": [{ "id": "…", "service": "instagram" }]`, then commit. With no channels, posts are generated and stored but not pushed.
+
+Buffer's free plan allows 10 scheduled posts per channel. At most about 2 carousels wait in the queue at any time.
+
 ## Free-tier budget
 
 | Resource | Free limit | Our usage (target) |
@@ -315,7 +356,8 @@ In the repo, go to **Settings → Secrets and variables → Actions**.
 | `CLOUDFLARE_API_TOKEN` | token from step 2.4 |
 | `D1_DATABASE_ID` | from `wrangler d1 create` |
 | `GH_PAT` | optional, from step 3. The name can't start with `GITHUB_` |
-| `GEMINI_API_KEY` | optional, from step 4 |
+| `GEMINI_API_KEY` | optional, from step 4 (summaries, digest intros, carousel copy) |
+| `BUFFER_API_KEY` | for Instagram carousels (see "Buffer setup") |
 
 The site URL isn't a variable: it's `SITE_URL` in `lib/site.ts`. A leftover `NEXT_PUBLIC_SITE_URL` variable is ignored by the workflows and can be deleted.
 
@@ -331,7 +373,7 @@ The site URL isn't a variable: it's `SITE_URL` in `lib/site.ts`. A leftover `NEX
 | `SUMMARY_LIMIT` | `40` |
 | `GEMINI_MODEL` | `gemini-3.5-flash-lite` |
 
-- **Permissions.** The workflows declare their own `permissions` (`contents: write` is used only to push the `data` branch).
+- **Permissions.** The workflows declare their own `permissions` (`contents: write` is used only to push the `data` branch, and the `social` branch for carousel images).
   - Checkout doesn't keep credentials (`persist-credentials: false`).
   - The data-branch push authenticates explicitly with the workflow's built-in token.
 - **Kick off a run.** Go to **Actions → hourly → Run workflow**.

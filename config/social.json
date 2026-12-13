@@ -1,0 +1,38 @@
+{
+  "$comment": "Automated Instagram/TikTok carousels. See brand/content-guide.md. Times are UK local (Europe/London, follows GMT/BST).",
+  "handle": "gitrepos.si",
+  "timezone": "Europe/London",
+  "daily": ["06:21", "20:27"],
+  "weekly": { "weekday": "Fri", "time": "10:41" },
+  "repeatDays": 14,
+  "repos": { "daily": 5, "weekly": 10 },
+  "cta": "Comment LINK for every link.",
+  "channels": [],
+  "hashtags": {
+    "fixed": ["opensource", "github"],
+    "fill": ["developer", "free", "coding"],
+    "pool": [
+      { "tag": "ai", "topics": ["ai", "llm", "llms", "ai-agent", "ai-agents", "agent", "agents", "agentic", "machine-learning", "deep-learning", "gpt", "openai", "claude", "anthropic", "gemini", "mcp", "rag", "chatgpt", "coding-agent", "generative-ai"], "words": ["ai", "llm", "agent", "agents", "mcp", "claude", "gpt", "codex"] },
+      { "tag": "python", "languages": ["Python", "Jupyter Notebook"] },
+      { "tag": "rust", "languages": ["Rust"] },
+      { "tag": "golang", "languages": ["Go"] },
+      { "tag": "typescript", "languages": ["TypeScript"] },
+      { "tag": "javascript", "languages": ["JavaScript"] },
+      { "tag": "webdev", "topics": ["web", "react", "nextjs", "vue", "svelte", "frontend", "css", "tailwindcss", "html"] },
+      { "tag": "devtools", "topics": ["cli", "developer-tools", "devtools", "terminal", "tui", "vscode", "ide", "neovim", "git"], "words": ["cli", "terminal"] },
+      { "tag": "selfhosted", "topics": ["self-hosted", "selfhosted", "homelab", "docker"], "words": ["self-hosted"] },
+      { "tag": "linux", "topics": ["linux"] },
+      { "tag": "android", "topics": ["android"], "languages": ["Kotlin"] },
+      { "tag": "ios", "topics": ["ios", "swiftui"], "languages": ["Swift"] },
+      { "tag": "security", "topics": ["security", "privacy", "cybersecurity", "pentesting"] },
+      { "tag": "gamedev", "topics": ["game", "gamedev", "game-engine", "godot", "unity"] },
+      { "tag": "database", "topics": ["database", "sql", "postgres", "postgresql", "sqlite"] }
+    ]
+  },
+  "moneyWords": ["monetize", "monetise", "monetization", "monetisation", "revenue", "income", "earn", "earning", "earnings", "profit", "trading", "trader", "freelance", "freelancer", "freelancing", "invoice", "invoicing", "payments", "billing", "side project", "side hustle", "e-commerce", "ecommerce", "shopify", "affiliate", "sell", "selling", "saas boilerplate", "stripe"],
+  "contentFilter": [
+    "nsfw", "hentai", "porn", "porno", "xxx", "onlyfans", "nude", "nudes", "erotic", "sex", "adult-content",
+    "casino", "gambling", "betting", "slot machine",
+    "crack", "cracked", "keygen", "warez", "piracy", "pirated", "cheat", "cheats", "aimbot", "injector", "executor", "mod menu", "wallhack", "free robux", "unlocker", "license bypass", "activator", "lossless scaling"
+  ]
+}
