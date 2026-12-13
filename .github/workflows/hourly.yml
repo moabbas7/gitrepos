@@ -33,6 +33,10 @@ env:
   TRACKED_LIMIT: ${{ vars.TRACKED_LIMIT || '5000' }}
   MAX_PREBUILT_REPOS: ${{ vars.MAX_PREBUILT_REPOS || '5000' }}
   NEXT_PUBLIC_CF_BEACON_TOKEN: ${{ vars.NEXT_PUBLIC_CF_BEACON_TOKEN }}
+  # AdSense (README > AdSense): the publisher ID alone publishes /ads.txt + the verification meta
+  # tag; ADSENSE_ENABLED=true also loads the script and turns on the ad slots in config/ads.json.
+  NEXT_PUBLIC_ADSENSE_CLIENT: ${{ vars.NEXT_PUBLIC_ADSENSE_CLIENT }}
+  ADSENSE_ENABLED: ${{ vars.ADSENSE_ENABLED || 'false' }}
   DATA_PUSH: "1"
 
 jobs:

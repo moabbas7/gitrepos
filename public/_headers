@@ -18,3 +18,5 @@
   Cache-Control: public,max-age=3600
 /sitemaps/*
   Cache-Control: public,max-age=3600
+/ads.txt
+  Cache-Control: public,max-age=3600

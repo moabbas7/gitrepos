@@ -3,7 +3,10 @@
  * validator is the gate — a caption that breaks a rule is never posted.
  */
 import type { SocialConfig } from "./config";
+import { haystack, hasWord } from "@/lib/content-filter";
 import type { PostCopy, SocialRepo } from "./types";
+
+export { contentFilterHit } from "@/lib/content-filter";
 
 export const CAPTION_MAX = 2200;
 export const PARAGRAPH_MAX = 280;
@@ -33,20 +36,6 @@ export const HASHTAG_COUNT = 5;
 
 const EMOJI = /[\p{Extended_Pictographic}\u{1F1E6}-\u{1F1FF}\u{FE0F}\u{200D}]/u;
 export const hasEmoji = (s: string) => EMOJI.test(s);
-
-/** Lower-cased searchable text for a repo: name parts, description, summary, topics. */
-function haystack(r: Pick<SocialRepo, "owner" | "name" | "description" | "summary" | "topics">): string {
-  return ` ${[r.owner, r.name, r.description ?? "", r.summary ?? "", ...r.topics].join(" ").toLowerCase().replace(/[-_/.:,;()[\]!?"'`]+/g, " ").replace(/\s+/g, " ")} `;
-}
-
-/** Whole-word (or whole-phrase) match, so "cheatsheet" doesn't hit "cheat". */
-const hasWord = (hay: string, w: string) => hay.includes(` ${w.toLowerCase().replace(/[-_]+/g, " ")} `);
-
-/** The first content-filter term the repo matches, or null. */
-export function contentFilterHit(r: Pick<SocialRepo, "owner" | "name" | "description" | "summary" | "topics">, words: readonly string[]): string | null {
-  const hay = haystack(r);
-  return words.find((w) => hasWord(hay, w)) ?? null;
-}
 
 /** 2 fixed + 3 scored from the pool (ties by pool order), topped up from `fill`. Always 5. */
 export function pickHashtags(repos: readonly SocialRepo[], cfg: SocialConfig["hashtags"]): string[] {

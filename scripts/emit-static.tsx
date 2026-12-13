@@ -10,6 +10,7 @@
  *   /hidden.json                          hashed names of hidden repos (the 404 page never links them)
  *   /status.json                          data freshness for the "updated X ago" line (read in the browser)
  *   /latest/<post>.webp                   small cover-slide thumbnails for /latest (cached per post)
+ *   /ads.txt                              AdSense publisher line, only when NEXT_PUBLIC_ADSENSE_CLIENT is set
  * Runs after build-snapshot and before the Next build: `npm run build:static`.
  */
 import { createHash } from "node:crypto";
@@ -21,7 +22,7 @@ import { ogFonts } from "@/lib/og/fonts";
 import { optimizePng } from "@/lib/og/optimize";
 import { OG_SIZE, OG_TEMPLATE_VERSION, PageOg, RepoOg, type PageOgProps, type RepoOgProps } from "@/lib/og/templates";
 import { ogSafe, ogSafeText } from "@/lib/og/text";
-import { SITE_URL } from "@/lib/site";
+import { ADSENSE_CLIENT, SITE_URL } from "@/lib/site";
 import { badgeSvg, featuredBadgeSvg } from "@/lib/site-data/badge";
 import { DEFAULT_OG_COPY, digestCopy, languageCopy, STATIC_COPY, topicCopy } from "@/lib/site-data/copy";
 import { toCsv, toJsonExport, type ExportRow } from "@/lib/site-data/export";
@@ -30,10 +31,11 @@ import { buildSearchIndex } from "@/lib/site-data/search-index";
 import { LATEST_THUMB, latestThumbPath } from "@/lib/site-data/latest";
 import { buildSitemaps, type SitemapUrl } from "@/lib/site-data/sitemap";
 import { EMPTY_SNAPSHOT } from "@/lib/site-data/types";
+import { adsTxt } from "@/lib/ads";
 
 const PUBLIC = "public";
 /** Everything this script owns inside public/ — wiped and rewritten on every run. */
-export const EMITTED = ["lists", "sitemaps", "data", "badge", "og", "latest", "search-index.json", "sitemap.xml", "hidden.json", "status.json"];
+export const EMITTED = ["lists", "sitemaps", "data", "badge", "og", "latest", "search-index.json", "sitemap.xml", "hidden.json", "status.json", "ads.txt"];
 const OG_CACHE = ".data/og-cache";
 const THUMB_CACHE = ".data/latest-thumbs";
 /** Committed last-resort OG image (used only if even the shared images can't be rendered). */
@@ -345,7 +347,16 @@ export async function emitStatic(
     ogOptions,
     thumbs = og,
     thumbOptions,
-  }: { og?: boolean; out?: string; ogOptions?: OgOptions; thumbs?: boolean; thumbOptions?: Parameters<typeof emitLatestThumbs>[1] } = {},
+    adsenseClient = ADSENSE_CLIENT,
+  }: {
+    og?: boolean;
+    out?: string;
+    ogOptions?: OgOptions;
+    thumbs?: boolean;
+    thumbOptions?: Parameters<typeof emitLatestThumbs>[1];
+    /** Publisher ID for /ads.txt (default: NEXT_PUBLIC_ADSENSE_CLIENT); none = no ads.txt. */
+    adsenseClient?: string;
+  } = {},
 ) {
   outDir = out;
   for (const p of EMITTED) rmSync(join(outDir, p), { recursive: true, force: true });
@@ -386,6 +397,10 @@ export async function emitStatic(
 
   // Hidden repos (hashed): the 404 page checks this before linking a repo on GitHub.
   write("hidden.json", JSON.stringify({ h: site.snap.hiddenHashes ?? [] }));
+
+  // AdSense: /ads.txt as soon as a publisher ID is set (needed for review; removed with the ID).
+  const ads = adsTxt(adsenseClient);
+  if (ads) write("ads.txt", ads);
 
   // Badges: generic + per ranked (and built) repo.
   write("badge/featured.svg", featuredBadgeSvg());

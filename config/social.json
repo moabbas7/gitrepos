@@ -1,5 +1,5 @@
 {
-  "$comment": "Automated Instagram/TikTok carousels. See brand/content-guide.md. Times are UK local (Europe/London, follows GMT/BST).",
+  "$comment": "Automated Instagram/TikTok carousels. See brand/content-guide.md. contentFilter (+ contentFilterExceptions) also applies to the whole website (lib/site-data/hidden.ts). Times are UK local (Europe/London, follows GMT/BST).",
   "handle": "gitrepos.si",
   "timezone": "Europe/London",
   "daily": ["06:21", "20:27"],
@@ -33,6 +33,11 @@
   "contentFilter": [
     "nsfw", "hentai", "porn", "porno", "xxx", "onlyfans", "nude", "nudes", "erotic", "sex", "adult-content",
     "casino", "gambling", "betting", "slot machine",
-    "crack", "cracked", "keygen", "warez", "piracy", "pirated", "cheat", "cheats", "aimbot", "injector", "executor", "mod menu", "wallhack", "free robux", "unlocker", "license bypass", "activator", "lossless scaling"
+    "crack", "cracked", "keygen", "warez", "piracy", "pirated", "cheat", "cheats", "aimbot", "injector", "executor", "mod menu", "wallhack", "free robux", "unlocker", "license bypass", "activator", "lossless scaling",
+    "spoofer", "hwid spoofer", "keyless", "script hub", "roblox script", "free download full version",
+    "stealer", "infostealer", "keylogger", "ransomware builder", "botnet", "remote access trojan", "rat tool", "booter", "stresser", "credential stealer", "crypter"
+  ],
+  "contentFilterExceptions": [
+    "cheat sheet", "cheat sheets", "anti cheat", "crack leetcode", "crack the coding interview", "agent executor", "task executor", "proxy injector", "dependency injector", "shader injector", "post processing injector", "infostealer detection", "stealer detection"
   ]
 }

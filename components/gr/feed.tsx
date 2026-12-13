@@ -6,7 +6,7 @@ import { Fragment, useEffect, useId, useRef, useState } from "react";
 import { PAGE_SIZE, type FeedProps } from "@/lib/feed";
 import type { ListType, RankPeriod, RepoCardData } from "@/lib/types";
 import { cn } from "@/lib/utils";
-import { AdSlot } from "./ad-slot";
+import { AdSlot, adSlotActive } from "./ad-slot";
 import { Button } from "./button";
 import { EmptyState } from "./empty-state";
 import { FilterTabs } from "./filter-tabs";
@@ -50,6 +50,7 @@ function emptyCopy(t: ListType, p: RankPeriod, langName: string | null): string 
 
 export function Feed(props: FeedProps) {
   const { initialItems, initialTotal, languages, topicPages, readiness, listTabs = true, languageFilter = true, adsEnabled = false } = props;
+  const feedAds = adSlotActive("feed", adsEnabled);
   const [listType, setListType] = useState(props.listType);
   const [period, setPeriod] = useState(props.period);
   const [language, setLanguage] = useState(props.language);
@@ -151,10 +152,10 @@ export function Feed(props: FeedProps) {
                 <li>
                   <RepoCard repo={r} period={period} topicPages={topicPages} crown={listType === "trending"} />
                 </li>
-                {/* Ad positions: after #4, then every 7th. Collapsed until AdSense is enabled. */}
-                {(i === 3 || (i > 3 && (i - 3) % 7 === 0)) && i < shown.length - 1 && adsEnabled && (
-                  <li aria-hidden>
-                    <AdSlot kind="feed" />
+                {/* Ad positions: after #4, then every 7th, never last. Only when AdSense is on (ADSENSE_ENABLED + a feed ad unit). */}
+                {(i === 3 || (i > 3 && (i - 3) % 7 === 0)) && i < shown.length - 1 && feedAds && (
+                  <li>
+                    <AdSlot kind="feed" enabled />
                   </li>
                 )}
               </Fragment>

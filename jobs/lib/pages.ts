@@ -3,7 +3,9 @@
  * scripts/build-snapshot.ts (what to build) and rollup-and-prune (what must not be deleted), so
  * both always agree. The pure logic and its tests live in lib/site-data/select-pages.ts.
  */
-import { listPageCandidates, listPinnedRepoIds, listRankings, type Ranking } from "@/lib/db/public";
+import { listModeration, listPageCandidates, listPinnedRepoIds, listRankings, parseJsonArray, type Ranking } from "@/lib/db/public";
+import { CONTENT_FILTER } from "@/lib/social/config";
+import { contentFiltered, hiddenSet, type HiddenSet } from "@/lib/site-data/hidden";
 import { inClauseChunks, placeholders } from "@/lib/db/limits";
 import type { Db } from "@/lib/db/types";
 import { pageBudget, selectPages, type PageSelection } from "@/lib/site-data/select-pages";
@@ -15,6 +17,10 @@ export interface DbPageSelection {
   rankedIds: Set<number>;
   budget: number;
   trackedRepos: number;
+  /** Candidates dropped by the content filter (never built; hidden like spam). */
+  filtered: HiddenSet;
+  /** Repos allowed by hand (`npm run allow`): the content filter doesn't apply to them. */
+  allowed: HiddenSet;
 }
 
 export function rankedIdsOf(rankings: readonly Ranking[]): Set<number> {
@@ -28,7 +34,13 @@ export async function computePageSelection(
   now: Date,
   opts: { maxFiles: number; maxPrebuilt: number },
 ): Promise<DbPageSelection> {
-  const [rankings, rows, pinned] = await Promise.all([listRankings(db), listPageCandidates(db), listPinnedRepoIds(db, now.toISOString())]);
+  const [rankings, all, pinned, mod] = await Promise.all([listRankings(db), listPageCandidates(db), listPinnedRepoIds(db, now.toISOString()), listModeration(db)]);
+  // The content filter (adult, gambling, piracy, cheats, malware lures) keeps a repo off the site
+  // entirely, pinned or not, unless allowed by hand.
+  const dropped = all.filter((r) => contentFiltered({ ...r, topics: parseJsonArray<string>(r.topics) }, CONTENT_FILTER, mod.allowed));
+  const droppedIds = new Set(dropped.map((r) => r.id));
+  const rows = all.filter((r) => !droppedIds.has(r.id));
+  const filtered = hiddenSet(dropped.map((r) => ({ id: r.id, full_name: `${r.owner}/${r.name}` })));
   const rankedIds = rankedIdsOf(rankings);
   const budget = pageBudget({ maxFiles: opts.maxFiles, maxPrebuilt: opts.maxPrebuilt, rankedBadges: rankedIds.size });
   const selection = selectPages({
@@ -40,10 +52,10 @@ export async function computePageSelection(
       stars: r.stars,
     })),
     rankedIds,
-    pinnedIds: pinned,
+    pinnedIds: pinned.filter((id) => !droppedIds.has(id)),
     budget,
   });
-  return { selection, rankings, rankedIds, budget, trackedRepos: rows.length };
+  return { selection, rankings, rankedIds, budget, trackedRepos: rows.length, filtered, allowed: mod.allowed };
 }
 
 /**

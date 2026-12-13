@@ -3,6 +3,7 @@
  * and the job, never a post).
  */
 import socialJson from "@/config/social.json";
+import type { ContentFilter } from "@/lib/content-filter";
 
 export interface HashtagRule {
   tag: string;
@@ -25,7 +26,10 @@ export interface SocialConfig {
   /** Buffer channels to post to (ids from the social workflow's dry run). Empty = generate only. */
   channels: { id: string; service: "instagram" | "tiktok"; name?: string }[];
   hashtags: { fixed: string[]; fill: string[]; pool: HashtagRule[] };
+  /** Whole words/phrases that keep a repo off the carousels and the whole site. */
   contentFilter: string[];
+  /** Phrases cut out before matching contentFilter ("cheat sheet", "anti cheat"). */
+  contentFilterExceptions: string[];
   /** Words that show a repo genuinely helps people earn (the only case for a money headline). */
   moneyWords: string[];
 }
@@ -60,6 +64,9 @@ export function validateSocialConfig(raw: unknown): { config: SocialConfig | nul
   if (!Array.isArray(c.contentFilter) || !c.contentFilter.every((w) => typeof w === "string" && w === w.toLowerCase())) {
     errors.push("contentFilter must be lowercase strings");
   }
+  if (!Array.isArray(c.contentFilterExceptions) || !c.contentFilterExceptions.every((w) => typeof w === "string" && w.trim() && w === w.toLowerCase())) {
+    errors.push("contentFilterExceptions must be lowercase, non-empty strings");
+  }
   if (!Array.isArray(c.moneyWords) || !c.moneyWords.length || !c.moneyWords.every((w) => typeof w === "string" && w === w.toLowerCase())) {
     errors.push("moneyWords must be lowercase strings");
   }
@@ -73,3 +80,6 @@ function load(): SocialConfig {
 }
 
 export const SOCIAL: SocialConfig = load();
+
+/** The content filter for carousels and the site: words + exception phrases. */
+export const CONTENT_FILTER: ContentFilter = { words: SOCIAL.contentFilter, exceptions: SOCIAL.contentFilterExceptions };

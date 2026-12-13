@@ -173,7 +173,10 @@ All components live in `components/gr/*` and keep their public props.
 
 **Skeletons:** white/4 blocks with a shimmer band (a white/6 gradient) translated across, transform only.
 
-**AdSlot:** a fixed-height empty box (feed 250 / sidebar 600 / inline 280). It renders nothing.
+**AdSlot:** a Google AdSense unit in a fixed-height frame, rendered only when ads are on (`ADSENSE_ENABLED`) and the position has an ad unit in `config/ads.json`.
+- **Frame:** a 20px mono 11px uppercase "Advertisement" label at white/50, then the ad (feed 250 / sidebar 600 / inline 280). The total height is reserved, so loading or unfilled ads cause no layout shift. There's no border, fill or colour of its own.
+- **Placement:** in the feed after #4 and then every 7th; in the home sidebar below the topic and language cards; on repo pages above "Similar repositories" and below the README badge. The 600px sidebar unit is desktop only.
+- **Never:** next to the sponsor card or banner, in the header or nav, near the Promote CTA or on `/promote`, the legal pages or the 404 page.
 
 **Shared SVG gradients:** `SvgDefs` (rendered once in the root layout) defines the brand gradients. Growth arrows, badge glyphs and sparklines reference them by id instead of repeating `<defs>` on every icon.
 

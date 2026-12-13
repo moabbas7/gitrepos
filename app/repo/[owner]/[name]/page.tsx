@@ -233,7 +233,7 @@ export default async function RepoPage({ params }: PageProps<"/repo/[owner]/[nam
             </section>
           )}
 
-          <AdSlot kind="inline" reserve={ADS_ENABLED} />
+          <AdSlot kind="inline" enabled={ADS_ENABLED} />
 
           <section aria-labelledby="similar" className="space-y-4">
             <h2 id="similar" className="text-[22px] tracking-[-0.025em]">
@@ -262,7 +262,7 @@ export default async function RepoPage({ params }: PageProps<"/repo/[owner]/[nam
             </pre>
             <CopyButton text={snippet} label="Copy markdown" />
           </section>
-          <AdSlot kind="sidebar" reserve={ADS_ENABLED} />
+          <AdSlot kind="sidebar" enabled={ADS_ENABLED} />
           <section className="gr-glass space-y-3 rounded-2xl p-5" aria-labelledby="source">
             <h2 id="source" className="gr-eyebrow">
               Source

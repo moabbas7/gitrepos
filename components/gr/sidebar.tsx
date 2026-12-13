@@ -129,16 +129,23 @@ export function SponsorSlot({ site }: { site: Site }) {
   return sponsor ? <SponsorCard sponsor={sponsorCard(sponsor)} /> : <SponsorCardEmpty />;
 }
 
-/** Sidebar column: sponsor slot, ad slot (collapsed until AdSense), topics, languages, digest, Instagram. */
+/**
+ * Sidebar column: sponsor slot, topics, languages, ad slot (only when AdSense is on), digest,
+ * Instagram. The ad is never next to the sponsor card: with no topic or language card (an empty
+ * snapshot) it moves to the bottom.
+ */
 export function Sidebar({ site, adsEnabled }: { site: Site; adsEnabled: boolean }) {
+  const adHigh = site.topics.length > 0 || site.languages.length > 0;
+  const ad = <AdSlot kind="sidebar" enabled={adsEnabled} />;
   return (
     <aside className="space-y-4" aria-label="More to explore">
       <SponsorSlot site={site} />
-      <AdSlot kind="sidebar" reserve={adsEnabled} />
       <TopicsCard site={site} />
       <LanguagesCard site={site} />
+      {adHigh && ad}
       <DigestCard site={site} />
       <InstagramCard />
+      {!adHigh && ad}
     </aside>
   );
 }

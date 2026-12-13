@@ -7,7 +7,9 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Digest, Ranking } from "@/lib/db/public";
 import type { ListType, RankPeriod, RepoCardData } from "@/lib/types";
+import { CONTENT_FILTER } from "@/lib/social/config";
 import { badgeLabels } from "./badge";
+import { topicFiltered } from "./hidden";
 import { languagePages, topicPages, type LanguagePage, type TopicPage } from "./landing";
 import { periodReadiness, type PeriodReadiness } from "./readiness";
 import { EMPTY_SNAPSHOT, type SiteSnapshot, type SnapshotRepo } from "./types";
@@ -51,7 +53,7 @@ export function buildSite(snap: SiteSnapshot, now = new Date(snap.generatedAt)):
   const digests = new Map(snap.digests.map((d) => [`${d.kind}:${d.periodKey}`, d]));
   const spark = (id: number) => (snap.history[id] ?? []).slice(-7).map((p) => p[1]);
   const thisYear = now.getUTCFullYear();
-  const topics = topicPages(snap.repos);
+  const topics = topicPages(snap.repos, { exclude: (t) => topicFiltered(t, CONTENT_FILTER) });
   const topicSet = new Set(topics.map((t) => t.topic));
   return {
     snap,

@@ -36,15 +36,16 @@ export const isTopicSlug = (t: string) => /^[a-z0-9][a-z0-9-]{0,49}$/.test(t);
 /**
  * Topic pages come from the repos in this build (so every listed repo has a page), keeping topics
  * with at least TOPIC_MIN_REPOS repos (avoids thin pages). Works before the topics table fills in.
+ * `exclude` drops topics by slug (the content filter: no /topic/cheat, even for allowed repos).
  */
 export function topicPages(
   repos: readonly { topics: string[]; gained7d: number }[],
-  { min = TOPIC_MIN_REPOS, max = TOPIC_MAX_PAGES } = {},
+  { min = TOPIC_MIN_REPOS, max = TOPIC_MAX_PAGES, exclude }: { min?: number; max?: number; exclude?: (topic: string) => boolean } = {},
 ): TopicPage[] {
   const agg = new Map<string, TopicPage>();
   for (const r of repos) {
     for (const t of r.topics) {
-      if (!isTopicSlug(t)) continue;
+      if (!isTopicSlug(t) || exclude?.(t)) continue;
       const a = agg.get(t) ?? { topic: t, count: 0, gained7d: 0 };
       a.count++;
       a.gained7d += Math.max(0, r.gained7d);

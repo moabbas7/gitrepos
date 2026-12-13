@@ -103,7 +103,7 @@ export const STATIC_COPY = {
   },
   privacy: {
     title: "Privacy policy",
-    description: "What GitRepos collects (very little), the cookieless analytics we use, and your choices.",
+    description: "What GitRepos collects (very little), the cookieless analytics we use, Google AdSense ads and cookie consent, and your choices.",
     eyebrow: "Privacy",
     headline: "Privacy policy",
     lead: null,

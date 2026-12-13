@@ -24,7 +24,7 @@ import { priceLabel } from "@/lib/promote/currency";
 import { SITE_URL } from "@/lib/site";
 import { VISIBLE_REPO_SQL } from "@/lib/site-data/hidden";
 import { allowedTags, buildCaption, pickHashtags, validateCaption } from "@/lib/social/caption";
-import { SOCIAL } from "@/lib/social/config";
+import { CONTENT_FILTER, SOCIAL } from "@/lib/social/config";
 import { generateCopy } from "@/lib/social/copy";
 import { loadAssets, renderCarousel } from "@/lib/social/render";
 import { dailyEyebrow, ukToUtc, weekStartUk, weeklyEyebrow } from "@/lib/social/schedule";
@@ -190,7 +190,7 @@ async function main() {
 
   const am = ukToUtc(2026, 12, 14, 6, 21);
   const pm = ukToUtc(2026, 12, 14, 20, 27);
-  const opts = { min: SOCIAL.repos.daily, max: SOCIAL.repos.daily, contentFilter: SOCIAL.contentFilter };
+  const opts = { min: SOCIAL.repos.daily, max: SOCIAL.repos.daily, contentFilter: CONTENT_FILTER };
   const morning = pickRepos(dCands, { ...opts, exclude: new Set() });
   const evening = pickRepos(dCands, { ...opts, exclude: new Set(morning.picked.map((r) => r.id)) });
   const dailySub = (n: number) => `The ${n} repos gaining the most GitHub stars in the last 24 hours.`;
@@ -223,7 +223,7 @@ async function main() {
     spark.push(w.gained);
     return toCandidate(r, w.gained, spark, wScores.get(w.id));
   });
-  const weekly = pickRepos(wCands, { min: SOCIAL.repos.weekly, max: SOCIAL.repos.weekly, contentFilter: SOCIAL.contentFilter, exclude: new Set() });
+  const weekly = pickRepos(wCands, { min: SOCIAL.repos.weekly, max: SOCIAL.repos.weekly, contentFilter: CONTENT_FILTER, exclude: new Set() });
   await writePost(
     "weekly-2026-12-11",
     "weekly",

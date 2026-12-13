@@ -7,7 +7,7 @@
  *  - dailies: nothing posted in the last `repeatDays` days, and nothing already used that UK day
  *    (by another daily or the recap). The weekly recap is exempt from the repeat rule.
  */
-import { contentFilterHit } from "./caption";
+import { contentFilterHit, type ContentFilter } from "@/lib/content-filter";
 import { hasUsableSummary } from "./copy";
 import type { SocialRepo } from "./types";
 
@@ -28,7 +28,7 @@ export interface Candidate extends SocialRepo {
 }
 
 /** Why a candidate can't be posted, or null if it can. */
-export function ineligibleReason(c: Candidate, contentFilter: readonly string[]): string | null {
+export function ineligibleReason(c: Candidate, contentFilter: readonly string[] | ContentFilter): string | null {
   if (c.hidden) return "hidden (spam guard or blocklist)";
   if (c.isArchived || c.isFork || c.isEmpty) return "archived, fork or empty";
   if (!c.allowed) {
@@ -55,7 +55,7 @@ export interface Selection {
  */
 export function pickRepos(
   candidates: readonly Candidate[],
-  opts: { min: number; max: number; exclude: ReadonlySet<number>; contentFilter: readonly string[] },
+  opts: { min: number; max: number; exclude: ReadonlySet<number>; contentFilter: readonly string[] | ContentFilter },
 ): Selection {
   const picked: Candidate[] = [];
   const skipped: Selection["skipped"] = [];

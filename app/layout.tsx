@@ -1,13 +1,15 @@
 import type { Metadata, Viewport } from "next";
 import { Geist, Inter, JetBrains_Mono } from "next/font/google";
+import { AdsenseLoader } from "@/components/gr/adsense-loader";
 import { JsonLd } from "@/components/gr/json-ld";
 import { SearchHost } from "@/components/gr/search-host";
 import { SiteFooter } from "@/components/gr/site-footer";
 import { SiteHeader } from "@/components/gr/site-header";
 import { SponsorBanner } from "@/components/gr/sponsor-banner";
 import { SvgDefs } from "@/components/gr/svg-defs";
+import { adsenseMetadata } from "@/lib/ads";
 import { sponsorForBuild } from "@/lib/promote/config";
-import { CF_BEACON_TOKEN, SITE_URL } from "@/lib/site";
+import { ADS_ENABLED, ADSENSE_CLIENT, CF_BEACON_TOKEN, SITE_URL } from "@/lib/site";
 import { STATIC_COPY } from "@/lib/site-data/copy";
 import { getSite } from "@/lib/site-data/load";
 import { pageOgPath, websiteJsonLd } from "@/lib/site-data/seo";
@@ -25,6 +27,8 @@ export const metadata: Metadata = {
   applicationName: "GitRepos",
   openGraph: { siteName: "GitRepos", type: "website", images: [{ url: pageOgPath("default"), width: 1200, height: 630 }] },
   twitter: { card: "summary_large_image" },
+  // AdSense site verification. No script and no cookies until ADS_ENABLED (see lib/ads.ts).
+  ...adsenseMetadata(ADSENSE_CLIENT),
 };
 
 export const viewport: Viewport = {
@@ -72,6 +76,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
             data-cf-beacon={JSON.stringify({ token: CF_BEACON_TOKEN })}
           />
         )}
+        {ADS_ENABLED && <AdsenseLoader client={ADSENSE_CLIENT} />}
       </body>
     </html>
   );

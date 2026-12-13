@@ -7,32 +7,23 @@
  * → fill, within the asset-file budget). Newly built repos get repos.first_published_at, so their
  * pages stay up after they leave the lists.
  *
- * D1 reads per run: candidates (all non-spam repos, 5 lean columns) + built repos + rankings +
+ * D1 reads per run: candidates (every repo the site may show, with the text the content filter reads) + built repos + rankings +
  * topics + digests + social_posts (last 14 days, for /latest). Star history (90 days × built repos) and the 30-day ranking history change
  * once a day, so they're cached in .data/ (persisted between CI runs with actions/cache) and only
  * re-read when the latest ranking_history date changes.
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import {
-  getRepoHistory,
-  getReposByIds,
-  latestRankingHistoryDate,
-  listDigests,
-  listHidden,
-  listRankingHistory,
-  listTopics,
-  trackingSince,
-} from "@/lib/db/public";
+import { getRepoHistory, getReposByIds, latestRankingHistoryDate, listRankingHistory, trackingSince } from "@/lib/db/public";
 import { postsBetween } from "@/lib/social/store";
 import { filterHidden, hiddenHashes } from "@/lib/site-data/hidden";
 import { buildLatest, LATEST_DAYS } from "@/lib/site-data/latest";
 import { repoPath } from "@/lib/site-data/load";
-import { toSnapshotRepo } from "@/lib/site-data/snapshot-repo";
 import type { DailyExport, SiteSnapshot } from "@/lib/site-data/types";
 import { config } from "../jobs/lib/config";
 import { main } from "../jobs/lib/job-run";
-import { computePageSelection, markPublished } from "../jobs/lib/pages";
+import { markPublished } from "../jobs/lib/pages";
+import { siteContent } from "../jobs/lib/site-content";
 
 const OUT_DIR = ".data";
 const HISTORY_DAYS = 90;
@@ -54,20 +45,10 @@ main("build-snapshot", async (ctx) => {
   const db = ctx.db;
   mkdirSync(OUT_DIR, { recursive: true });
 
-  const pages = await computePageSelection(db, now, { maxFiles: config.maxAssetFiles, maxPrebuilt: config.maxPrebuiltRepos });
+  const content = await siteContent(db, now, { maxFiles: config.maxAssetFiles, maxPrebuilt: config.maxPrebuiltRepos });
+  const { pages, repos, topics, digests, hidden, contentFiltered } = content;
   const { selection } = pages;
-  const [rows, topics, allDigests, since, latest, hidden] = await Promise.all([
-    getReposByIds(db, selection.build),
-    listTopics(db, 300),
-    listDigests(db),
-    trackingSince(db),
-    latestRankingHistoryDate(db),
-    listHidden(db),
-  ]);
-  const order = new Map(selection.build.map((id, i) => [id, i]));
-  const repos = rows
-    .sort((a, b) => order.get(a.id)! - order.get(b.id)!)
-    .map((r) => toSnapshotRepo(r, selection.reason.get(r.id)!, nowIso));
+  const [since, latest] = await Promise.all([trackingSince(db), latestRankingHistoryDate(db)]);
 
   // Star history: cached per ranking_history date; only fetch repos not already cached.
   const key = latest ?? "none";
@@ -98,10 +79,7 @@ main("build-snapshot", async (ctx) => {
   const marked = await markPublished(db, selection.newlyPublished, nowIso, ctx.budget);
   if (marked < selection.newlyPublished.length) ctx.setStatus("partial");
 
-  // Hidden repos (spam or blocklisted) leave every list, digest and export at this build, even
-  // before the next rank run rewrites the stored rankings (deploy-only rebuilds after a hide).
-  const visible = filterHidden({ rankings: pages.rankings, digests: allDigests, dailyExports }, hidden);
-  const digests = visible.digests;
+  const dailyVisible = filterHidden({ rankings: [], digests: [], dailyExports }, hidden).dailyExports;
 
   // /latest: carousels of the last 14 days, and upcoming ones already generated (about 3 h ahead of
   // their slot), so a post is on the site before it goes out. One small social_posts read.
@@ -128,12 +106,12 @@ main("build-snapshot", async (ctx) => {
       rankedLists: pages.rankings.length,
       pageBudget: pages.budget,
     },
-    rankings: visible.rankings,
+    rankings: content.rankings,
     repos,
     topics,
     digests,
     history: Object.fromEntries(Object.entries(history).filter(([id]) => keep.has(id))),
-    dailyExports: visible.dailyExports,
+    dailyExports: dailyVisible,
     hiddenHashes: hiddenHashes(hidden),
     latestPosts,
   };
@@ -152,7 +130,8 @@ main("build-snapshot", async (ctx) => {
     historyKey: key,
     historyFetched: fetched,
     hidden: hidden.names.size,
-    hiddenListItemsRemoved: visible.removed,
+    contentFiltered,
+    hiddenListItemsRemoved: content.removed,
     latestPosts: latestPosts.length,
   });
   ctx.setSource(ctx.jobDb.mode);

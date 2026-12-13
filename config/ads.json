@@ -1,0 +1,4 @@
+{
+  "$comment": "AdSense ad unit IDs (data-ad-slot, digits only) per position, from AdSense > Ads > By ad unit > Display ads. Not secret. A position with an empty ID stays collapsed even when ADSENSE_ENABLED=true. The publisher ID (ca-pub-...) is the NEXT_PUBLIC_ADSENSE_CLIENT Actions variable. See README > AdSense.",
+  "slots": { "feed": "", "sidebar": "", "inline": "" }
+}

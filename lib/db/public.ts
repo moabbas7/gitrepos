@@ -3,7 +3,7 @@
  * Touches only repos, repo_daily, rankings, topics and digests. No writes, no commerce tables.
  * (Replaces Supabase "public read" RLS: everything else lives in lib/db/server-only.ts.)
  */
-import { hiddenSet, VISIBLE_REPO_SQL, type HiddenSet } from "@/lib/site-data/hidden";
+import { hiddenSet, ON_SITE_REPO_SQL, type HiddenSet } from "@/lib/site-data/hidden";
 import type { ListType, RankPeriod, RepoCardData } from "@/lib/types";
 import { inClauseChunks, placeholders } from "./limits";
 import type { Db } from "./types";
@@ -125,10 +125,10 @@ export async function getRepoByFullName(db: Db, owner: string, name: string): Pr
   ]);
 }
 
-/** Repos to prerender, best first (capped by MAX_PREBUILT_REPOS at build). Excludes spam. */
+/** Repos to prerender, best first (capped by MAX_PREBUILT_REPOS at build). Excludes spam and the review band. */
 export async function listPublishedRepos(db: Db, limit: number): Promise<RepoRow[]> {
   return db.all<RepoRow>(
-    `SELECT ${PUBLIC_REPO_COLUMNS} FROM repos WHERE ${VISIBLE_REPO_SQL}
+    `SELECT ${PUBLIC_REPO_COLUMNS} FROM repos WHERE ${ON_SITE_REPO_SQL}
      ORDER BY gained_7d DESC, stars DESC LIMIT ?`,
     [limit],
   );
@@ -194,7 +194,7 @@ export async function listDigests(db: Db): Promise<Digest[]> {
 }
 
 export async function countPublishedRepos(db: Db): Promise<number> {
-  const r = await db.first<{ n: number }>(`SELECT COUNT(*) AS n FROM repos WHERE ${VISIBLE_REPO_SQL}`);
+  const r = await db.first<{ n: number }>(`SELECT COUNT(*) AS n FROM repos WHERE ${ON_SITE_REPO_SQL}`);
   return r?.n ?? 0;
 }
 
@@ -204,26 +204,38 @@ export async function countPublishedRepos(db: Db): Promise<number> {
 
 export interface PageCandidateRow {
   id: number;
+  owner: string;
+  name: string;
+  /** Own text, for the content filter (lib/site-data/hidden.ts). */
+  description: string | null;
+  summary: string | null;
+  /** JSON array. */
+  topics: string;
   first_published_at: string | null;
   gained_30d: number;
   gained_7d: number;
   stars: number;
 }
 
-/** Lean rows for every visible (not spam, not blocklisted) repo; the build picks which get pages (lib/site-data/select-pages). */
+/**
+ * Rows for every repo the site may show (not spam, review band or blocklisted), with the text the
+ * content filter reads; the build picks which get pages (lib/site-data/select-pages). The text
+ * columns cost no extra D1 reads (rows are counted, not bytes).
+ */
 export async function listPageCandidates(db: Db): Promise<PageCandidateRow[]> {
   return db.all<PageCandidateRow>(
-    `SELECT id, first_published_at, gained_30d, gained_7d, stars FROM repos WHERE ${VISIBLE_REPO_SQL}`,
+    `SELECT id, owner, name, description, summary, topics, first_published_at, gained_30d, gained_7d, stars FROM repos WHERE ${ON_SITE_REPO_SQL}`,
   );
 }
 
 /**
- * Every hidden repo (spam-flagged or blocklisted) by id and lower-cased full name. Blocklist
- * entries without a known id still match by name.
+ * Every repo the site hides by SQL (spam-flagged, spam review band or blocklisted) by id and
+ * lower-cased full name. Blocklist entries without a known id still match by name. Content-filtered
+ * repos are added at build time (siteFilter in lib/site-data/hidden.ts).
  */
 export async function listHidden(db: Db): Promise<HiddenSet> {
   const rows = await db.all<{ id: number | null; full_name: string | null }>(
-    `SELECT id, full_name FROM repos WHERE NOT (${VISIBLE_REPO_SQL})
+    `SELECT id, full_name FROM repos WHERE NOT (${ON_SITE_REPO_SQL})
      UNION SELECT repo_id AS id, full_name FROM repo_blocklist WHERE action = 'hide'`,
   );
   return hiddenSet(rows);

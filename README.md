@@ -114,9 +114,18 @@ GitHub no longer lists a repo's stargazers (the API returns nothing, even for bi
 **Hide a repo (manual blocklist, `repo_blocklist`):**
 
 - **Actions → hide-repo → Run workflow** (repo, action, reason), or `gh workflow run hide-repo.yml -f repo=owner/name -f reason="malware lure"`. It writes the blocklist, then starts a deploy-only `hourly` run (no ingest/rank), so the site changes in about 5–8 minutes.
-- Locally: `npm run hide -- owner/name --reason "…"`, `npm run allow -- owner/name` (keeps a spam-guard false positive visible), `npm run unhide -- owner/name`, `npx tsx scripts/moderate.ts list`. These use the remote D1 when the Cloudflare env vars are set.
+- Locally: `npm run hide -- owner/name --reason "…"`, `npm run allow -- owner/name` (keeps a spam-guard, review-band or content-filter false positive on the site), `npm run unhide -- owner/name`, `npx tsx scripts/moderate.ts list`. These use the remote D1 when the Cloudflare env vars are set.
 - A hidden repo leaves the lists, its page, search, sitemaps, badges, OG images, exports and digests at the next build (`build-snapshot` filters stored rankings too, so no re-rank is needed). Its URL shows the 404 page without a link to GitHub: `/hidden.json` holds truncated SHA-256 hashes of hidden names, not the names.
-- One place decides what "hidden" means: `lib/site-data/hidden.ts` (`VISIBLE_REPO_SQL`, `filterHidden`).
+- One place decides what "hidden" means: `lib/site-data/hidden.ts` (`VISIBLE_REPO_SQL` for the jobs, `ON_SITE_REPO_SQL` and `siteFilter` for the site, `filterHidden`).
+
+**Site-wide content filter (AdSense).** AdSense doesn't allow adult, gambling, piracy or malware content anywhere on a site, so the website applies the carousels' keyword filter too:
+
+- **Words:** `contentFilter` in `config/social.json` (adult, gambling, piracy, game cheats and Roblox executors, malware and lure terms). Whole-word or whole-phrase matching over the repo's owner, name, description, summary and topics, so "cheatsheet" never hits "cheat" (`lib/content-filter.ts`).
+- **Exceptions:** `contentFilterExceptions` (for example "cheat sheet", "anti cheat", "agent executor") are cut out before matching, for the carousels as well. For a one-off false positive, use `npm run allow -- owner/name`.
+- **Review band:** repos with a spam score of 4–5 are kept off the site too. Unscored repos stay. The carousels already required a score below 4.
+- **Effect:** a filtered repo is treated exactly like a hidden one. It's never built (pins don't override this), it leaves rankings, `/lists`, digests (even old ones), topics, search, sitemaps, badges, OG images, `/data` exports and `/latest`, and its URL 404s without a GitHub link (its hash is in `/hidden.json`). Topic slugs that match (`/topic/cheat`) get no page. `build-snapshot` logs the count as `contentFiltered`.
+- **Limitation:** the badge fallback route has no data, so a filtered repo's old README badge shows the generic "Featured" badge, the same as for spam-hidden repos.
+- Tests: `tests/site-filter.test.ts` runs D1 rows through the snapshot to every emitted surface.
 
 ---
 
@@ -185,7 +194,45 @@ Every public page is prerendered from `.data/site.json` at build time. Pages nev
 ### Analytics, ads
 
 - **Analytics:** Cloudflare Web Analytics is cookieless. It loads only when the `NEXT_PUBLIC_CF_BEACON_TOKEN` Actions variable is set. The token belongs to a Web Analytics site for `gitrepos.dpdns.org`, added with the manual JS snippet, not automatic injection (that would count views twice).
-- **Ads:** `AdSlot` placeholders sit in the feed (after #4, then every 7th), the sidebar and the repo page. They stay collapsed until AdSense is built (`ADSENSE_ENABLED`).
+- **Ads:** Google AdSense, switched off until approval. See [AdSense](#adsense) below.
+
+### AdSense
+
+Three switches (`lib/ads.ts`):
+
+| Switch | Where | Effect |
+|---|---|---|
+| `NEXT_PUBLIC_ADSENSE_CLIENT` | Actions variable, `ca-pub-` + 16 digits | Publishes `/ads.txt` (`google.com, pub-…, DIRECT, f08c47fec0942fa0`) and `<meta name="google-adsense-account">`. No script, no cookies. Enough to verify the site and request review. A malformed ID is ignored. |
+| `ADSENSE_ENABLED` | Actions variable, `true`/`false` (default `false`) | With a valid ID: loads the AdSense script and turns on the configured ad slots. The script also brings Google's certified consent message (AdSense **Privacy & messaging**) for the UK, EEA and Switzerland. There is no custom banner. |
+| `config/ads.json` | committed | The ad unit ID (`data-ad-slot`) for `feed`, `sidebar` and `inline`. A position without an ID stays collapsed. |
+
+- **Loading:** `AdsenseLoader` (root layout) adds the script once, on the first interaction or about 3.5 s after `load` when the browser is idle, so ad JavaScript never competes with the page's own loading (LCP, TBT).
+- **Positions (`AdSlot`):**
+  - feed, after #4 then every 7th, never last (home, `/rising`, `/new`, `/language/*`), 250 px;
+  - home sidebar, below the topic and language cards, never next to the sponsor card, 600 px, desktop only;
+  - repo page, inline above "Similar repositories" (280 px) and in the sidebar below the README badge (600 px, desktop only).
+
+  There are no ads in the header or nav, the sponsor banner, `/promote`, the legal pages or the 404 page.
+- **No layout shift:** each slot is a fixed-height frame: a 20 px "Advertisement" label plus the ad, and an `<ins>` with a fixed CSS height and no `data-ad-format`, so AdSense can't resize it. An unfilled slot keeps its space.
+- **Consent:** `/privacy` has an Advertising section and, when ads are on, a "Privacy and cookie settings" button (`googlefc.showRevocationMessage()`).
+
+**Applying (one time):**
+
+1. Sign up at <https://adsense.google.com> with the Google account that should be paid. Enter `https://gitrepos.dpdns.org` as the site (`dpdns.org` is on the Public Suffix List, so this hostname counts as a site of its own).
+2. Copy the publisher ID (`ca-pub-…`, under Account → Settings → Account information). In GitHub → Settings → Secrets and variables → Actions → **Variables**, add `NEXT_PUBLIC_ADSENSE_CLIENT` = that ID. Leave `ADSENSE_ENABLED` unset or `false`.
+3. Wait for the next hourly deploy (or run `hourly` by hand), then check that `https://gitrepos.dpdns.org/ads.txt` shows the line and the home page source has the `google-adsense-account` meta tag.
+4. In AdSense → Sites → `gitrepos.dpdns.org`: choose the **Meta tag** verification method → Verify → **Request review**. Review usually takes a few days to a few weeks.
+5. Set up **Privacy & messaging** now (see below), so consent is in place before any ad is served.
+6. After approval: Ads → By ad unit → **Display ads**. Create three responsive units (feed, sidebar, inline), put their `data-ad-slot` numbers in `config/ads.json`, commit, and set `ADSENSE_ENABLED` = `true`. Turn **Auto ads off** for the site, because auto ads place themselves and could land near the nav or the sponsor card, or shift the layout.
+
+**Privacy & messaging (AdSense → Privacy & messaging):**
+
+- **European regulations** (GDPR; covers the EEA, the UK and Switzerland): Create message → site `gitrepos.dpdns.org` → privacy policy URL `https://gitrepos.dpdns.org/privacy` → user choices **Consent**, **Do not consent** and **Manage options** → languages (English at least) → Publish.
+- **US state regulations** (optional, for US state privacy laws): Create message → same site → Publish.
+- Keep Google's "Privacy and cookie settings" link on (it lets visitors reopen the message). `/privacy` also has its own button.
+- Ad serving for visitors who don't consent: leave the default (non-personalised/limited ads).
+- Check **Sites → ads.txt status** says "Authorized" after the first deploy with the ID.
+
 
 ### Requests and size
 
@@ -246,7 +293,7 @@ Branded 1080×1350 carousels for [@gitrepos.si](https://www.instagram.com/gitrep
     - spam-hidden or blocklisted repos
     - spam score 4–5, or no spam verdict from the last 7 days (unscored repos are scored live)
     - archived, fork or empty repos
-    - anything matching the carousel content filter (adult, gambling, piracy)
+    - anything matching the content filter (adult, gambling, piracy, cheats, malware lures; the site uses it too)
     - anything without a usable summary
   - **No repeats:** a repo isn't reposted within 14 days. The recap is exempt, and posts on the same UK day never share a repo.
 - **Copy.**
@@ -368,6 +415,8 @@ The site URL isn't a variable: it's `SITE_URL` in `lib/site.ts`. A leftover `NEX
 | `MAX_PREBUILT_REPOS` | `5000` |
 | `MAX_ASSET_FILES` | `18000` (drives the page budget and `cf:check`) |
 | `NEXT_PUBLIC_CF_BEACON_TOKEN` | empty (no analytics script). Token of the Web Analytics site for `gitrepos.dpdns.org` |
+| `NEXT_PUBLIC_ADSENSE_CLIENT` | empty (no ads.txt, no meta tag). AdSense publisher ID `ca-pub-…` (see [AdSense](#adsense)) |
+| `ADSENSE_ENABLED` | `false`. `true` loads AdSense and turns on the ad slots in `config/ads.json` |
 | `OG_MAX_RENDERS` / `OG_TIME_BUDGET_S` | `400` / `180` (new OG images rendered per hourly run) |
 | `MIN_DAILY_STARS` | `3` |
 | `SUMMARY_LIMIT` | `40` |
@@ -434,7 +483,9 @@ The tests cover:
 - the GH Archive parser
 - ranking: all lists, ties, the Rising band, the New window, the HOT percentile, exclusions, the payload size guard
 - the spam guard: every signal, levels, false-positive cases, and VIctory-NVIDIA's real signals scoring "hide"
-- moderation: blocklist/allow by name and id, the snapshot filter, `/hidden.json`, CLI parsing, verdict sync from `rank`
+- moderation: blocklist/allow by name and id, the spam review band, the snapshot filter, `/hidden.json`, CLI parsing, verdict sync from `rank`
+- the site-wide content filter: the rules, the exceptions, real lures and false positives from the live data, and D1 rows through the snapshot to every surface (repo pages, rankings, `/lists`, digests, topics, search, sitemaps, badges, `/data`, OG images, `/latest`, `/hidden.json`)
+- AdSense: the switches, `ads.txt`, the meta tag, `config/ads.json`, fixed-height slots, and the sidebar order
 - star-history gains and the daily rollup
 - rollup/prune: file retention, D1 retention, the budget guard blocking deletes, stale-repo pruning that keeps ranked repos, topics
 - write-minimal repo sync

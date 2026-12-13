@@ -25,7 +25,7 @@ import { priceLabel } from "@/lib/promote/currency";
 import { SITE_URL } from "@/lib/site";
 import { BufferClient, pushToChannels, type Channel } from "@/lib/social/buffer";
 import { allowedTags, buildCaption, pickHashtags, validateCaption, validateSlideCopy } from "@/lib/social/caption";
-import { SOCIAL } from "@/lib/social/config";
+import { CONTENT_FILTER, SOCIAL } from "@/lib/social/config";
 import { generateCopy, moneyAngleAllowed, plainHeadline, templateCopy } from "@/lib/social/copy";
 import { loadAssets, renderCarousel } from "@/lib/social/render";
 import { dailyEyebrow, slotFromId, slotsBetween, ukDay, weekStartUk, weeklyEyebrow, type Slot } from "@/lib/social/schedule";
@@ -176,13 +176,13 @@ async function generate(ctx: JobContext, data: Data, now: Date, opts: { dryRun: 
           slot.kind === "weekly"
             ? await weeklyCandidates(db, data.hist, data.cache, gh, weekStartUk(slot.at), now, pool, memo)
             : await dailyCandidates(db, data.hist, data.cache, gh, now, pool, memo);
-        sel = pickRepos(set.candidates, { min: n, max: n, exclude, contentFilter: SOCIAL.contentFilter });
+        sel = pickRepos(set.candidates, { min: n, max: n, exclude, contentFilter: CONTENT_FILTER });
         if (!sel.short) break;
       }
       const meta = { skipped: sel.skipped.slice(0, 40), spamLive: set.spamLive, spamErrors: set.spamErrors.slice(0, 3) };
       if (existing) await db.run("DELETE FROM social_posts WHERE id = ? AND status = 'failed'", [slot.id]);
       if (sel.short) {
-        const safe = set.candidates.filter((c) => !exclude.has(c.id) && !ineligibleReason(c, SOCIAL.contentFilter)).length;
+        const safe = set.candidates.filter((c) => !exclude.has(c.id) && !ineligibleReason(c, CONTENT_FILTER)).length;
         const msg = `only ${safe} of ${set.candidates.length} candidates are safe to post (need ${n}); slot skipped`;
         if (!opts.dryRun) await insertPost(db, { id: slot.id, kind: slot.kind, slotAt: slot.at, status: "skipped", error: msg, meta }, now);
         actions.push({ slot: slot.id, action: "skipped", reason: msg });
@@ -270,7 +270,7 @@ export async function recheckReason(db: Db, data: Data, gh: GitHub | null, repos
   if (gone.length) return `hidden since generation: ${gone.map((r) => r.fullName).join(", ")}`;
   const { scores } = await spamScores(ids, rows, data.cache, gh, now);
   for (const r of repos) {
-    const why = ineligibleReason(toCandidate(rows.get(r.id)!, 0, [], scores.get(r.id)), SOCIAL.contentFilter);
+    const why = ineligibleReason(toCandidate(rows.get(r.id)!, 0, [], scores.get(r.id)), CONTENT_FILTER);
     if (why) return `${r.fullName}: ${why}`;
   }
   return null;

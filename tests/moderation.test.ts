@@ -12,7 +12,7 @@ import {
   type Ranking,
 } from "@/lib/db/public";
 import { applyMigrations, sqliteDb } from "@/lib/db/sqlite";
-import { filterHidden, hiddenHash, hiddenHashes, hiddenSet, isHidden, normalizeRepoRef } from "@/lib/site-data/hidden";
+import { filterHidden, hiddenHash, hiddenHashes, hiddenSet, isHidden, normalizeRepoRef, ON_SITE_REPO_SQL, VISIBLE_REPO_SQL } from "@/lib/site-data/hidden";
 import type { RepoCardData } from "@/lib/types";
 import { syncRepos, syncSpamVerdicts } from "../jobs/lib/repo-sync";
 import { topRankedIds } from "../jobs/lib/spam-check";
@@ -91,6 +91,29 @@ describe("visibility (spam + blocklist) in public queries", () => {
     const mod = await listModeration(d);
     expect(isHidden(mod.hidden, { id: 99, owner: "O1", name: "R1" })).toBe(true); // case-insensitive
     expect(isHidden(mod.allowed, { id: 5 })).toBe(true);
+  });
+});
+
+describe("spam review band (score 4–5) on the site", () => {
+  it("keeps scores 4 and 5 off the site unless allowed; unscored and 3 stay", async () => {
+    const d = db();
+    for (const [id, score] of [[1, null], [2, 3], [3, 4], [4, 5], [5, 5]] as const) await addRepo(d, id, { spam_score: score });
+    await block(d, "o5/r5", 5, "allow");
+
+    expect((await listPageCandidates(d)).map((r) => r.id).sort()).toEqual([1, 2, 5]);
+    expect((await listPublishedRepos(d, 10)).map((r) => r.id).sort()).toEqual([1, 2, 5]);
+    expect(await countPublishedRepos(d)).toBe(3);
+    const hidden = await listHidden(d);
+    expect(hidden.ids.has(3) && hidden.ids.has(4)).toBe(true);
+    expect(hidden.names.has("o3/r3")).toBe(true);
+    for (const id of [1, 2, 5]) expect(hidden.ids.has(id)).toBe(false);
+  });
+
+  it("the jobs still see the review band (VISIBLE_REPO_SQL is unchanged)", async () => {
+    const d = db();
+    await addRepo(d, 1, { spam_score: 4 });
+    expect(await d.all(`SELECT id FROM repos WHERE ${VISIBLE_REPO_SQL}`)).toEqual([{ id: 1 }]);
+    expect(await d.all(`SELECT id FROM repos WHERE ${ON_SITE_REPO_SQL}`)).toEqual([]);
   });
 });
 
