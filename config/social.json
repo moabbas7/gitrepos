@@ -7,7 +7,7 @@
   "repeatDays": 14,
   "repos": { "daily": 5, "weekly": 10 },
   "cta": "Comment LINK for every link.",
-  "channels": [],
+  "channels": [{ "id": "6b1ebae4ce80d47a499e1423", "service": "instagram" }],
   "hashtags": {
     "fixed": ["opensource", "github"],
     "fill": ["developer", "free", "coding"],
