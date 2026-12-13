@@ -2,7 +2,9 @@ name: social (Instagram carousels via Buffer)
 
 # Generates the next carousel(s) about 3 h before each post time and schedules them in Buffer;
 # the run 1.5 h before retries anything that failed and re-checks queued posts against the
-# blocklist and spam guard. Post times, repo counts and channels: config/social.json.
+# blocklist and spam guard. After generating, it starts a deploy-only site rebuild (unless one is
+# already queued or running) so the post is on /latest well before its slot (jobs/lib/rebuild.ts).
+# Post times, repo counts and channels: config/social.json.
 # Content rules: brand/content-guide.md. Skip a post: the skip-post workflow.
 #
 # Dry run (Actions -> social -> Run workflow, dry_run = true): lists your Buffer channels and the
@@ -23,6 +25,7 @@ on:
 
 permissions:
   contents: write # push slide images to the `social` branch (never main)
+  actions: write # start a deploy-only site rebuild after generating (the post shows on /latest)
 
 env:
   GITHUB_TOKEN: ${{ secrets.GH_PAT || github.token }}
@@ -35,6 +38,7 @@ env:
   D1_DATABASE_ID: ${{ secrets.D1_DATABASE_ID }}
   D1_DAILY_WRITE_BUDGET: ${{ vars.D1_DAILY_WRITE_BUDGET || '80000' }}
   SOCIAL_PUSH: "1"
+  SOCIAL_REBUILD: "1"
   SOCIAL_DRY_RUN: ${{ inputs.dry_run && '1' || '' }}
 
 jobs:

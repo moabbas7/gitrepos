@@ -36,6 +36,7 @@ import { checkoutDataBranch, DataStore } from "./lib/data-store";
 import { loadMeta, loadStars, META_FILE, STARS_FILE } from "./lib/files";
 import { GitHub } from "./lib/github";
 import { main, runJob, type JobContext } from "./lib/job-run";
+import { requestDeployOnlyRebuild } from "./lib/rebuild";
 import { addPostImages, checkoutSocialBranch, publishSocialBranch, waitForUrls } from "./lib/social-branch";
 import { dailyCandidates, spamScores, toCandidate, visibleRows, weeklyCandidates } from "./lib/social-data";
 import type { MetaCache } from "./lib/types";
@@ -55,6 +56,8 @@ const env = {
   bufferKey: process.env.BUFFER_API_KEY || "",
   /** CI sets SOCIAL_PUSH=1: publish slide images to the social branch. */
   publishImages: process.env.SOCIAL_PUSH === "1",
+  /** CI sets SOCIAL_REBUILD=1: start a deploy-only site rebuild after generating (for /latest). */
+  rebuild: process.env.SOCIAL_REBUILD === "1",
 };
 
 // ---------------------------------------------------------------------------
@@ -220,9 +223,11 @@ async function generate(ctx: JobContext, data: Data, now: Date, opts: { dryRun: 
   }
 
   // One commit for all of this run's images.
+  let published = 0;
   if (toPublish.length) {
     try {
       publishSocialBranch(`social ${now.toISOString().slice(0, 16)}Z: ${toPublish.map((p) => p.id).join(", ")}`);
+      published = toPublish.length;
     } catch (e) {
       // Images didn't go out: those posts can't be pushed. Mark them failed (regenerated next run).
       for (const p of toPublish) await updatePost(db, p.id, { status: "failed", error: `social branch push failed: ${(e as Error).message}` }, { expect: ["generated"] });
@@ -231,6 +236,20 @@ async function generate(ctx: JobContext, data: Data, now: Date, opts: { dryRun: 
       actions.push({ action: "images-failed", error: (e as Error).message.slice(0, 300) });
     }
   }
+  // New post(s) stored with live images: rebuild the site now so they're on /latest well before
+  // their slot (jobs/lib/rebuild.ts never starts a second rebuild and never throws).
+  if (published && env.rebuild && !opts.dryRun) {
+    const repo = process.env.GITHUB_REPOSITORY;
+    const token = process.env.DATA_PUSH_TOKEN;
+    const r =
+      repo && token
+        ? await requestDeployOnlyRebuild({ repo, token, ref: process.env.GITHUB_REF_NAME || "main" })
+        : { action: "failed" as const, reason: "GITHUB_REPOSITORY or DATA_PUSH_TOKEN is not set" };
+    ctx.log(`site rebuild: ${r.action} (${r.reason})`);
+    ctx.meta.rebuild = r;
+    actions.push({ action: `site rebuild ${r.action}`, reason: r.reason });
+  }
+
   ctx.meta.slots = slots.map((s) => s.id);
   ctx.meta.actions = actions;
   if (!slots.length) ctx.setStatus("skipped");
