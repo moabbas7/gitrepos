@@ -60,9 +60,17 @@ function Post({ post, eager }: { post: LatestPost; eager: boolean }) {
                     ) : (
                       <RepoName owner={r.owner} name={r.name} />
                     )}
-                    <a href={gh} target="_blank" rel="noopener" className="inline-flex items-center gap-0.5 text-xs text-fg/50 transition-colors hover:text-fg">
+                    <a
+                      href={gh}
+                      target="_blank"
+                      rel="noopener"
+                      className="group inline-flex items-center gap-0.5 rounded-sm text-xs font-medium text-g1 decoration-g1 underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-g1"
+                    >
                       GitHub
-                      <ArrowUpRight className="size-3" aria-hidden />
+                      <ArrowUpRight
+                        className="size-3 transition-transform duration-200 ease-gr group-hover:translate-x-0.5 group-hover:-translate-y-0.5 motion-reduce:transition-none motion-reduce:group-hover:translate-none"
+                        aria-hidden
+                      />
                       <span className="sr-only"> ({r.owner}/{r.name})</span>
                     </a>
                   </div>
