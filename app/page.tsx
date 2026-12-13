@@ -33,7 +33,7 @@ export default function Home() {
           <div className="max-w-3xl space-y-5">
             <p className="gr-eyebrow">Trending on GitHub · updated hourly</p>
             <h1 className="text-[40px] leading-[1.02] tracking-[-0.045em] sm:text-[64px]">
-              <WordReveal parts={["What developers are starring ", <GradientText key="g">right now</GradientText>]} />
+              <WordReveal parts={["What's trending on GitHub ", <GradientText key="g">right now</GradientText>]} />
             </h1>
             <p className="max-w-xl text-[17px] leading-relaxed text-fg/64 sm:text-[18px]">
               <StatLine site={site} />

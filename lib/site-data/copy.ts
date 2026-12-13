@@ -18,7 +18,7 @@ export const STATIC_COPY = {
   home: {
     title: "GitRepos: trending GitHub repositories, ranked hourly",
     description:
-      "The GitHub repositories developers are starring right now. Ranked every hour from real star counts: today, this week and this month, by language and topic.",
+      "The GitHub repositories trending right now. Ranked every hour from real star counts: today, this week and this month, by language and topic.",
     eyebrow: "Trending on GitHub",
     headline: "What developers are starring right now",
     lead: "Ranked every hour from real star counts.",
