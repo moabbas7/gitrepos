@@ -39,7 +39,7 @@ export default function Page() {
         <Prose>
           <p>
             GitRepos is the website of <a href={INSTAGRAM_URL}>@{INSTAGRAM_HANDLE}</a>, an Instagram account that shares interesting open-source projects
-            from GitHub. The site answers one question: <strong>what are developers starring right now?</strong>
+            from GitHub. The site answers one question: <strong>what&apos;s trending on GitHub right now?</strong>
           </p>
           <p>
             Every hour we measure real star counts for thousands of repositories and rank them by growth: today, this week and this month, overall and

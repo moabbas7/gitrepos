@@ -56,7 +56,7 @@ motion:
 
 ## 1. Visual Theme & Atmosphere
 
-GitRepos is the website for the **gitrepos.si** Instagram account. The site is a dark instrument panel for what developers are starring right now. It's calm, precise and quiet, so the data and one ribbon of colour can speak. The feel is closer to Linear, Vercel and Raycast than to a poster: hairlines instead of frames, glows instead of shadows, and type that does the work.
+GitRepos is the website for the **gitrepos.si** Instagram account. The site is a dark instrument panel for what's trending on GitHub right now. It's calm, precise and quiet, so the data and one ribbon of colour can speak. The feel is closer to Linear, Vercel and Raycast than to a poster: hairlines instead of frames, glows instead of shadows, and type that does the work.
 
 There are **exactly three colours**:
 - **Black `#07070B`** is the canvas, everywhere.

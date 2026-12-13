@@ -45,7 +45,7 @@ export function SiteFooter() {
             <span className="font-heading text-[17px] font-semibold tracking-[-0.02em]">GitRepos</span>
           </Link>
           <p className="max-w-xs text-sm leading-relaxed text-fg/64">
-            The GitHub repositories developers are starring right now, ranked every hour from real star counts.
+            The GitHub repositories trending right now, ranked every hour from real star counts.
           </p>
           <a
             href={INSTAGRAM_URL}
