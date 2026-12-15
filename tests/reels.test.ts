@@ -252,6 +252,13 @@ describe("config/reels.json", () => {
     expect({ slot: fixture.slot, time: fixture.time, window: fixture.window }).toEqual({ slot: REELS.slot, time: REELS.time, window: REELS.window });
   });
 
+  it("the real config keeps the Instagram channel, 20:42 and 19:30–20:25 in step with the cron Worker", () => {
+    expect(CFG.channel).toEqual({ id: "6b1ebae4ce80d47a499e1423", service: "instagram" });
+    expect(readFileSync("cron/src/index.ts", "utf8")).toContain("reelsConfig.channel.id");
+    expect({ slot: CFG.slot, time: CFG.time, window: CFG.window }).toEqual({ slot: REELS.slot, time: "20:42", window: { start: "19:30", cutoff: "20:25" } });
+    expect({ time: REELS.time, window: REELS.window }).toEqual({ time: CFG.time, window: CFG.window });
+  });
+
   it("rejects unknown modes and bad times", () => {
     expect(() => parseReelsConfig({ ...CFG, mode: "publish" })).toThrow(/mode/);
     expect(() => parseReelsConfig({ ...CFG, window: { start: "20:30", cutoff: "20:25" } })).toThrow(/window/);
