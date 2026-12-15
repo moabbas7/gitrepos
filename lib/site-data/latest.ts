@@ -5,6 +5,9 @@
  *
  * Only our own copy is shown: the post title (caption hook), the one-line summary from its slide
  * (or the repo's stored summary/description), and links. Hidden repos (spam/blocklist) are dropped.
+ *
+ * Reels (reels_journal, live mode) appear once scheduled in Buffer, with their one repo, so the
+ * LINK comment-to-DM flow that points here covers them too.
  */
 import { isHidden, type HiddenSet } from "./hidden";
 
@@ -26,7 +29,7 @@ export interface LatestRepo {
 
 export interface LatestPost {
   id: string;
-  kind: "daily" | "weekly";
+  kind: "daily" | "weekly" | "reel";
   slotAt: string;
   title: string;
   /** Cover slide (remote PNG); the page prefers the local thumbnail when the build made one. */
@@ -42,6 +45,24 @@ export interface LatestSourcePost {
   repos: { id: number; fullName: string }[];
   slideUrls: string[];
   meta: Record<string, unknown>;
+}
+
+/** A live reel from reels_journal (SCHEDULED or PUBLISHED). */
+export interface LatestSourceReel {
+  folder: string;
+  slotAt: string;
+  repoUrl: string;
+  title: string | null;
+  thumbnailUrl: string | null;
+}
+
+/** Reel ids are slug-safe (the thumbnail step only takes [a-z0-9-] ids). */
+export const reelLatestId = (folder: string) => `reel-${folder.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
+
+/** "https://github.com/owner/name" -> [owner, name], or null. */
+export function repoFromUrl(url: string): [string, string] | null {
+  const m = /^https:\/\/github\.com\/([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+?)\/?$/.exec(url.trim());
+  return m ? [m[1], m[2]] : null;
 }
 
 export interface LatestRepoInfo {
@@ -77,6 +98,9 @@ export function buildLatest(
     hidden: HiddenSet;
     info: ReadonlyMap<number, LatestRepoInfo>;
     onSite: (owner: string, name: string) => boolean;
+    reels?: readonly LatestSourceReel[];
+    /** Repo id + stored text by "owner/name" (lowercase), for reels. */
+    reelRepos?: ReadonlyMap<string, LatestRepoInfo & { id: number }>;
   },
 ): LatestPost[] {
   const from = opts.now.getTime() - LATEST_DAYS * 86_400_000;
@@ -99,6 +123,23 @@ export function buildLatest(
     });
     if (!repos.length) continue;
     out.push({ id: p.id, kind: p.kind, slotAt: p.slotAt, title: postTitle(p), coverUrl: p.slideUrls[0] ?? null, repos });
+  }
+  for (const r of opts.reels ?? []) {
+    if (Date.parse(r.slotAt) < from) continue;
+    const parsed = repoFromUrl(r.repoUrl);
+    if (!parsed) continue;
+    const [owner, name] = parsed;
+    const info = opts.reelRepos?.get(`${owner}/${name}`.toLowerCase());
+    const id = info?.id ?? 0;
+    if (isHidden(opts.hidden, { id, owner, name })) continue;
+    out.push({
+      id: reelLatestId(r.folder),
+      kind: "reel",
+      slotAt: r.slotAt,
+      title: oneLine(r.title) ?? "Reel",
+      coverUrl: r.thumbnailUrl,
+      repos: [{ id, owner, name, line: oneLine(info?.summary) ?? oneLine(info?.description), onSite: opts.onSite(owner, name) }],
+    });
   }
   return out.sort((a, b) => b.slotAt.localeCompare(a.slotAt));
 }

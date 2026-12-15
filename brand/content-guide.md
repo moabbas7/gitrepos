@@ -31,7 +31,7 @@ Comment LINK for every link.
 #opensource #github #tag3 #tag4 #tag5
 ```
 
-0. **Repo count (must):** dailies (06:21 and 20:27 UK) feature **exactly 5 repos**. The Friday 10:41 recap features **exactly 10**. It is never 3 or 4: if there aren't enough safe repos (after topping a daily up from the week list), the slot is skipped and logged. The safety rules are never relaxed.
+0. **Repo count (must):** the daily (06:21 UK) features **exactly 5 repos**. The Friday 10:41 recap features **exactly 10**. It is never 3 or 4: if there aren't enough safe repos (after topping a daily up from the week list), the slot is skipped and logged. The safety rules are never relaxed.
 1. **Hook (must):** a short, punchy phrase of **2–7 words ending in a colon**. It says what the post is about, not "Check this out:".
    - Good: "The repos developers starred overnight:", "Four tools that read your code for you:", "This week's biggest climbers:".
    - The first repo sentence follows the colon on the same line, like the reference.
@@ -42,7 +42,7 @@ Comment LINK for every link.
 5. **Length (must):** 2,200 characters at most (Instagram's limit; TikTok photo posts allow more, so the same caption works on both).
 6. **No URLs** in the caption. Instagram doesn't link them, and the CTA covers it.
 
-**Weekly recap:** the same structure. The hook names the week, e.g. "This week's top 4 on GitHub:".
+**Weekly recap:** the same structure. The hook is always "Trending repos you missed this week:".
 
 ## 3. Hashtags
 
@@ -68,11 +68,11 @@ Comment LINK for every link.
 
 ### Cover headline (must)
 
-- **List-style, with the number first:** the first word is the repo count, `5` or `10`. It is 3–8 words, sentence case, with no full stop, and 1–2 words in gradient.
+- **List-style, with the number first** (dailies): the first word is the repo count, `5`. It is 3–8 words, sentence case, with no full stop, and 1–2 words in gradient.
 - **Never** the words *star*, *stars*, *starred* or *starring*.
 - **Angles rotate.** Gemini picks the one that honestly fits the repos. The template fallback rotates through the safe angles by day and slot, so consecutive posts differ.
   - Daily: "5 GitHub repos you shouldn't miss today", "5 open-source tools trending today", "5 GitHub repos worth a look today", "5 open-source projects taking off today".
-  - Friday recap: "10 repos you missed this week", "10 open-source tools worth your weekend", "10 GitHub repos taking off this week".
+  - Friday recap: always **"Trending repos you missed this week"** ("missed" in gradient). It is the cover headline and the caption hook, the one exception to the number-first rule. Gemini still writes the repo copy.
   - **Money angle,** "5 repos that can make you money": **only** when every repo in the post genuinely helps people earn (monetisation, side projects, trading, freelancing, payments, e-commerce). In code, every repo's own name, description, summary or topics must contain a word from `config/social.json` → `moneyWords`. Otherwise no headline or hook may promise money, earnings or income. The template never uses it.
 
 - Text that doesn't fit first steps down in size, then is shortened at a word boundary with "…". Nothing overflows.

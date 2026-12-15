@@ -32,7 +32,7 @@ function Post({ post, eager }: { post: LatestPost; eager: boolean }) {
       {cover && (
         <Image
           src={cover}
-          alt={`Cover slide: ${post.title}`}
+          alt={`${post.kind === "reel" ? "Reel cover" : "Cover slide"}: ${post.title}`}
           width={96}
           height={120}
           unoptimized
@@ -43,7 +43,7 @@ function Post({ post, eager }: { post: LatestPost; eager: boolean }) {
       <div className="min-w-0 flex-1">
         <h2 className="text-[19px] leading-snug tracking-[-0.02em]">{post.title}</h2>
         <p className="gr-num mt-1 text-xs text-fg/50">
-          <time dateTime={post.slotAt}>{latestWhen(post.slotAt)}</time> UK · {post.kind === "weekly" ? "Weekly top 10" : "Daily"}
+          <time dateTime={post.slotAt}>{latestWhen(post.slotAt)}</time> UK · {post.kind === "weekly" ? "Weekly top 10" : post.kind === "reel" ? "Reel" : "Daily"}
         </p>
         <ol className="mt-3 grid gap-2.5">
           {post.repos.map((r, i) => {

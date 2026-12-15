@@ -120,7 +120,7 @@ export async function buildPost(slot: Slot, repos: Parameters<typeof generateCop
     const caption = buildCaption(copy, tags, SOCIAL.cta);
     const errors = [
       ...validateCaption(caption, { cta: SOCIAL.cta, allowedTags: allowedTags(SOCIAL.hashtags), repoNames: repos.map((r) => r.name) }),
-      ...validateSlideCopy(copy, n, { moneyOk }),
+      ...validateSlideCopy(copy, n, { moneyOk, kind: slot.kind }),
     ];
     return { caption, errors };
   };

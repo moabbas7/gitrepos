@@ -27,7 +27,7 @@ const DAY = 24 * HOUR;
  * Carousel post times, UK local (Europe/London, follows GMT/BST). Must match config/social.json
  * (a test checks). social.yml is dispatched 3 h and 1.5 h before each post.
  */
-export const SOCIAL_POSTS = { daily: ["06:21", "20:27"], weekly: { weekday: 5 /* Fri */, time: "10:41" } } as const;
+export const SOCIAL_POSTS = { daily: ["06:21"], weekly: { weekday: 5 /* Fri */, time: "10:41" } } as const;
 export const SOCIAL_LEADS_MIN = [180, 90] as const;
 
 /** UK offset from UTC at an instant, in ms (0 in GMT, 3,600,000 in BST). */
@@ -64,6 +64,31 @@ export function socialDispatchTimes(now: Date): Date[] {
     }
   }
   return out.sort((a, b) => a - b).map((t) => new Date(t));
+}
+
+/**
+ * Reels (config/reels.json; a test keeps these in step): reels.yml is dispatched every tick in the
+ * pickup window, UK local time, until today's slot is settled in the journal. It has its own
+ * concurrency group and is dispatched alongside plan()'s choice, so the data workflows never take
+ * its ticks.
+ */
+export const REELS = { workflow: "reels.yml", slot: "evening", time: "20:42", window: { start: "19:30", cutoff: "20:25" } } as const;
+
+/** UK local date (YYYY-MM-DD) and minutes since midnight at `now`. */
+export function ukClock(now: Date): { date: string; minutes: number } {
+  const local = new Date(now.getTime() + ukOffsetMs(now));
+  return { date: local.toISOString().slice(0, 10), minutes: local.getUTCHours() * 60 + local.getUTCMinutes() };
+}
+
+const hmMinutes = (s: string) => Number(s.slice(0, 2)) * 60 + Number(s.slice(3, 5));
+
+export function reelsDecision(now: Date, runs: readonly RunInfo[], settled: boolean): { dispatch: boolean; reason: string } {
+  const { minutes } = ukClock(now);
+  if (minutes < hmMinutes(REELS.window.start) || minutes >= hmMinutes(REELS.window.cutoff)) return { dispatch: false, reason: "outside the reels pickup window" };
+  if (settled) return { dispatch: false, reason: "today's reel slot is already settled" };
+  const busy = runs.find((r) => r.workflow === REELS.workflow && isActive(r));
+  if (busy) return { dispatch: false, reason: `reels run ${busy.id} is already ${busy.status}` };
+  return { dispatch: true, reason: `reels pickup window ${REELS.window.start}–${REELS.window.cutoff} UK` };
 }
 
 /** Start of the slot that `now` falls in (the latest slot start <= now). */

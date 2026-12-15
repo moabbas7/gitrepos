@@ -114,17 +114,23 @@ export function allowedTags(cfg: SocialConfig["hashtags"]): Set<string> {
   return new Set([...cfg.fixed, ...cfg.fill, ...cfg.pool.map((p) => p.tag)]);
 }
 
+/** The Friday recap's fixed cover headline and caption hook (content guide §4). */
+export const WEEKLY_HEADLINE = "Trending repos you [[missed]] this week";
+
 /**
- * Slide copy rules (§4): returns broken rules. The cover headline is list-style: it starts with
- * the repo count ("5 …", "10 …"), never says star/stars/starred/starring, and may only promise
- * money when every repo genuinely helps people earn (`moneyOk`, see moneyAngleAllowed).
+ * Slide copy rules (§4): returns broken rules. The daily cover headline is list-style: it starts
+ * with the repo count ("5 …"); the Friday recap always uses WEEKLY_HEADLINE. Headlines never say
+ * star/stars/starred/starring, and may only promise money when every repo genuinely helps people
+ * earn (`moneyOk`, see moneyAngleAllowed).
  */
-export function validateSlideCopy(copy: PostCopy, repoCount: number, opts: { moneyOk?: boolean } = {}): string[] {
+export function validateSlideCopy(copy: PostCopy, repoCount: number, opts: { moneyOk?: boolean; kind?: "daily" | "weekly" } = {}): string[] {
   const errors: string[] = [];
   const plain = copy.headline.replace(/\[\[|\]\]/g, "").trim();
   const words = plain.split(/\s+/).length;
   if (words < 3 || words > 8) errors.push(`headline must be 3–8 words (${words})`);
-  if (plain.split(/\s+/)[0] !== String(repoCount)) errors.push(`headline must start with the number ${repoCount}`);
+  if (opts.kind === "weekly") {
+    if (copy.headline !== WEEKLY_HEADLINE) errors.push(`weekly headline must be "${WEEKLY_HEADLINE.replace(/\[\[|\]\]/g, "")}"`);
+  } else if (plain.split(/\s+/)[0] !== String(repoCount)) errors.push(`headline must start with the number ${repoCount}`);
   if (STAR_WORDS.test(plain)) errors.push("headline must not say star/stars/starred/starring");
   if (MONEY_CLAIM.test(plain) && !opts.moneyOk) errors.push("headline promises money but not every repo helps people earn");
   const marked = [...copy.headline.matchAll(/\[\[([^\]]+)\]\]/g)];

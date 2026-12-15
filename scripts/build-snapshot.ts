@@ -14,10 +14,11 @@
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { getRepoHistory, getReposByIds, latestRankingHistoryDate, listRankingHistory, trackingSince } from "@/lib/db/public";
+import { getRepoByFullName, getRepoHistory, getReposByIds, latestRankingHistoryDate, listRankingHistory, trackingSince } from "@/lib/db/public";
 import { postsBetween } from "@/lib/social/store";
 import { filterHidden, hiddenHashes } from "@/lib/site-data/hidden";
-import { buildLatest, LATEST_DAYS } from "@/lib/site-data/latest";
+import { liveReelsBetween } from "@/lib/reels/journal";
+import { buildLatest, LATEST_DAYS, repoFromUrl } from "@/lib/site-data/latest";
 import { repoPath } from "@/lib/site-data/load";
 import type { DailyExport, SiteSnapshot } from "@/lib/site-data/types";
 import { config } from "../jobs/lib/config";
@@ -90,7 +91,26 @@ main("build-snapshot", async (ctx) => {
   const info = new Map<number, { summary: string | null; description: string | null }>();
   for (const r of repos) info.set(r.id, { summary: r.summary, description: r.description });
   for (const r of missing.length ? await getReposByIds(db, missing) : []) info.set(r.id, { summary: r.summary, description: r.description });
-  const latestPosts = buildLatest(posts, { now, hidden, info, onSite: (o, n) => builtPaths.has(repoPath(o, n)) });
+  // Live reels scheduled in Buffer (reels_journal), with their one repo looked up by name.
+  const reels = await liveReelsBetween(db, new Date(now.getTime() - LATEST_DAYS * 86_400_000), new Date(now.getTime() + 2 * 86_400_000)).catch((e) => {
+    console.warn(`[build-snapshot] reels_journal unavailable: ${(e as Error)?.message ?? e}`);
+    return [];
+  });
+  const reelRepos = new Map<string, { id: number; summary: string | null; description: string | null }>();
+  for (const r of reels) {
+    const parsed = r.repoUrl ? repoFromUrl(r.repoUrl) : null;
+    if (!parsed || reelRepos.has(parsed.join("/").toLowerCase())) continue;
+    const row = await getRepoByFullName(db, parsed[0], parsed[1]);
+    if (row) reelRepos.set(parsed.join("/").toLowerCase(), { id: row.id, summary: row.summary, description: row.description });
+  }
+  const latestPosts = buildLatest(posts, {
+    now,
+    hidden,
+    info,
+    onSite: (o, n) => builtPaths.has(repoPath(o, n)),
+    reels: reels.filter((r) => r.slotAt && r.repoUrl).map((r) => ({ folder: r.folder, slotAt: r.slotAt!, repoUrl: r.repoUrl!, title: r.title, thumbnailUrl: r.thumbnailUrl })),
+    reelRepos,
+  });
 
   const keep = new Set(repos.map((r) => String(r.id)));
   const computed = pages.rankings.map((r) => r.computedAt).sort();

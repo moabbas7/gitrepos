@@ -4,7 +4,7 @@ name: skip-post
 # is never regenerated. Works on a slot that isn't generated yet too (it then never will be).
 #   Actions -> skip-post -> Run workflow, or:
 #   gh workflow run skip-post.yml -f post_id=daily-2026-12-14-0621 -f reason="wrong repo"
-# Post ids: daily-YYYY-MM-DD-HHMM (UK time, e.g. 0621 / 2027) or weekly-YYYY-MM-DD (the Friday).
+# Post ids: daily-YYYY-MM-DD-HHMM (UK time, e.g. 0621) or weekly-YYYY-MM-DD (the Friday).
 on:
   workflow_dispatch:
     inputs:

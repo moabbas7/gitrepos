@@ -6,7 +6,7 @@
 import { compactNumber } from "@/lib/format";
 import { ogSafe, ogSafeText } from "@/lib/og/text";
 import { geminiText, type GeminiOptions } from "@/jobs/lib/summary";
-import { LINE_MAX, MONEY_CLAIM, PARAGRAPH_MAX, POINT_MAX, hasEmoji, matchesAnyWord, paragraphMax, validateSlideCopy } from "./caption";
+import { LINE_MAX, MONEY_CLAIM, PARAGRAPH_MAX, POINT_MAX, WEEKLY_HEADLINE, hasEmoji, matchesAnyWord, paragraphMax, validateSlideCopy } from "./caption";
 import type { PostCopy, PostKind, RepoCopy, SocialRepo } from "./types";
 
 export const GEMINI_TIMEOUT_MS = 25_000;
@@ -128,9 +128,10 @@ export function templateRepoCopy(r: SocialRepo, kind: PostKind, now: Date, paraM
 }
 
 // ---------------------------------------------------------------------------
-// Cover headline angles (content guide §4): list-style, the count first, never "star(s)".
-// `{n}` is the repo count; [[…]] marks the gradient words. The hook is the headline without
-// markers (every angle is 2–7 words, as the caption hook needs).
+// Cover headline angles (content guide §4): dailies are list-style, the count first, never
+// "star(s)"; the Friday recap always uses WEEKLY_HEADLINE. `{n}` is the repo count; [[…]] marks
+// the gradient words. The hook is the headline without markers (every angle is 2–7 words, as the
+// caption hook needs).
 // ---------------------------------------------------------------------------
 
 export const SAFE_ANGLES: Record<PostKind, readonly string[]> = {
@@ -140,18 +141,19 @@ export const SAFE_ANGLES: Record<PostKind, readonly string[]> = {
     "{n} GitHub repos [[worth a look]] today",
     "{n} open-source projects [[taking off]] today",
   ],
-  weekly: ["{n} repos you [[missed]] this week", "{n} open-source tools [[worth your weekend]]", "{n} GitHub repos [[taking off]] this week"],
+  weekly: [WEEKLY_HEADLINE],
 };
 
 /** Only when every repo genuinely helps people earn (checked by moneyAngleAllowed). */
 export const MONEY_ANGLE = "{n} repos that can [[make you money]]";
 
+export { WEEKLY_HEADLINE };
 export const angleText = (angle: string, n: number) => angle.replace("{n}", String(n));
 export const plainHeadline = (h: string) => h.replace(/\[\[|\]\]/g, "");
 
 /**
  * Deterministic rotation by post id, stepping through the list so consecutive posts never repeat
- * an angle: dailies by (UK day × 2 + morning/evening), the recap by week.
+ * an angle: dailies by UK day (one daily slot), the recap by week.
  */
 export function rotateAngle(kind: PostKind, seed: string): string {
   const list = SAFE_ANGLES[kind];
@@ -159,7 +161,7 @@ export function rotateAngle(kind: PostKind, seed: string): string {
   let idx: number;
   if (m) {
     const day = Math.floor(Date.parse(`${m[2]}T00:00:00Z`) / 86_400_000);
-    idx = kind === "weekly" ? Math.floor(day / 7) : day * 2 + (m[3] && Number(m[3]) >= 1200 ? 1 : 0);
+    idx = kind === "weekly" ? Math.floor(day / 7) : day;
   } else {
     idx = 0;
     for (const ch of seed) idx = (idx * 31 + ch.charCodeAt(0)) >>> 0;
@@ -191,20 +193,27 @@ export function templateCopy(repos: readonly SocialRepo[], kind: PostKind, seed:
 
 function systemFor(kind: PostKind, n: number, moneyOk: boolean): string {
   const angles = [...SAFE_ANGLES[kind], ...(moneyOk ? [MONEY_ANGLE] : [])].map((a) => `"${angleText(a, n)}"`).join(", ");
+  const fixed = plainHeadline(WEEKLY_HEADLINE);
+  const headlineRules =
+    kind === "weekly"
+      ? [`headline and hook are fixed for this post: set headline to "${WEEKLY_HEADLINE}" and hook to "${fixed}".`]
+      : [
+          `headline: a list-style cover headline of 3-8 words that STARTS WITH THE NUMBER ${n}, sentence case, no full stop.`,
+          `Pick the angle that honestly fits these repos, like: ${angles}. You may rephrase, but keep the number first.`,
+          "Never use the words star, stars, starred or starring in the headline.",
+          moneyOk
+            ? "A money angle is allowed only because every repo here genuinely helps people earn; use it only if that is the strongest honest angle."
+            : "Do not promise money, earnings or income: these repos are not all about earning.",
+          "Wrap 1 or 2 key words of the headline in [[double brackets]] (shown in gradient).",
+          "hook: 2-7 words for the caption opening, no colon (one is added), e.g. \"The diagram nobody drew\".",
+        ];
   return [
     "You write copy for an Instagram carousel about trending GitHub repositories.",
     "Voice: plain English, concrete features, no jargon unless it is the feature itself, no hype words, no emojis, no hashtags, no URLs, no markdown.",
     "Never invent facts: only use the description, summary, topics and numbers given.",
     "Reply with JSON only, exactly this shape:",
     '{"hook": string, "headline": string, "repos": [{"line": string, "points": [string, string, string], "paragraph": string}]}',
-    `headline: a list-style cover headline of 3-8 words that STARTS WITH THE NUMBER ${n}, sentence case, no full stop.`,
-    `Pick the angle that honestly fits these repos, like: ${angles}. You may rephrase, but keep the number first.`,
-    "Never use the words star, stars, starred or starring in the headline.",
-    moneyOk
-      ? "A money angle is allowed only because every repo here genuinely helps people earn; use it only if that is the strongest honest angle."
-      : "Do not promise money, earnings or income: these repos are not all about earning.",
-    "Wrap 1 or 2 key words of the headline in [[double brackets]] (shown in gradient).",
-    "hook: 2-7 words for the caption opening, no colon (one is added), e.g. \"The diagram nobody drew\".",
+    ...headlineRules,
     `repos: same order as given. line: one sentence, max ${LINE_MAX} chars, what it is. points: 2 or 3 short reasons it is interesting, max ${POINT_MAX} chars each, start with a verb or a number, do not repeat the star counts.`,
     `paragraph: 1-2 sentences, max ${paragraphMax(n)} chars, MUST start with the repo name exactly as given, then what it does with concrete features.`,
   ].join("\n");
@@ -268,7 +277,9 @@ export async function generateCopy(
     const parsed = parseGeminiCopy(res.text, repos);
     if (!parsed) return fallback("gemini JSON had the wrong shape");
     const copy: PostCopy = { ...parsed, source: "ai" };
-    const errors = validateSlideCopy(copy, repos.length, { moneyOk });
+    // The recap's headline and hook are fixed; whatever the model returned for them is ignored.
+    if (kind === "weekly") Object.assign(copy, { headline: WEEKLY_HEADLINE, hook: plainHeadline(WEEKLY_HEADLINE) });
+    const errors = validateSlideCopy(copy, repos.length, { moneyOk, kind });
     const max = paragraphMax(repos.length);
     copy.repos.forEach((rc, i) => {
       if (!rc.paragraph.toLowerCase().startsWith(repos[i].name.toLowerCase())) errors.push(`paragraph ${i + 1} doesn't start with the repo name`);

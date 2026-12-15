@@ -12,9 +12,9 @@ name: social (Instagram carousels via Buffer)
 on:
   schedule:
     # Backup only: the gitrepos-cron Worker dispatches this 3 h and 1.5 h before each post (UK
-    # time). These run ~25 min after the 3 h slot in both GMT and BST; the gate skips a covered slot.
+    # time: daily 06:21, Friday 10:41). These run ~25 min after the 3 h slot in both GMT and BST;
+    # the gate skips a covered slot.
     - cron: "46 2,3 * * *"
-    - cron: "52 16,17 * * *"
     - cron: "6 7,8 * * 5"
   workflow_dispatch:
     inputs:

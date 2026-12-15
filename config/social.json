@@ -2,7 +2,7 @@
   "$comment": "Automated Instagram/TikTok carousels. See brand/content-guide.md. contentFilter (+ contentFilterExceptions) also applies to the whole website (lib/site-data/hidden.ts). Times are UK local (Europe/London, follows GMT/BST).",
   "handle": "gitrepos.si",
   "timezone": "Europe/London",
-  "daily": ["06:21", "20:27"],
+  "daily": ["06:21"],
   "weekly": { "weekday": "Fri", "time": "10:41" },
   "repeatDays": 14,
   "repos": { "daily": 5, "weekly": 10 },

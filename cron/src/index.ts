@@ -9,10 +9,13 @@
  *  - Honesty check: reads the site's /status.json; if the data is older than 2.5 h it logs
  *    `stale` and re-dispatches hourly (at most every 50 min) even mid-slot.
  *  - Logs every decision to Workers Logs, and dispatches/errors/stale alerts to D1 dispatch_log.
- *  - GET /health: token status, site data age, recent dispatch log (JSON).
+ *  - Reels: every tick in the 19:30–20:25 UK pickup window, dispatches reels.yml (own concurrency
+ *    group, alongside the above) until today's slot is settled in D1 reels_journal.
+ *  - GET /health: token status, site data age, reels status, recent dispatch log (JSON).
  * Secret: GITHUB_DISPATCH_TOKEN (fine-grained PAT: moabbas7/gitrepos only, Actions read+write).
  */
-import { plan, readSiteStatus, toRunInfo, WORKFLOWS, type RunInfo, type SiteStatusResult } from "./plan.ts";
+import reelsConfig from "../../config/reels.json";
+import { plan, readSiteStatus, REELS, reelsDecision, toRunInfo, ukClock, WORKFLOWS, type RunInfo, type SiteStatusResult } from "./plan.ts";
 
 export interface Env {
   DB: D1Database;
@@ -83,13 +86,74 @@ export async function tick(env: Env, now: Date): Promise<void> {
   // Due but blocked by a waiting run: worth a D1 row (rare). Everything else is routine and only
   // goes to Workers Logs.
   for (const d of p.decisions) if (d.action === "skip" && d.blocked) await logRow(env, now, d.workflow, "skipped", d.reason);
-  if (!p.dispatch) return;
+  if (p.dispatch) {
+    const wf = p.dispatch;
+    await dispatch(env, now, wf, p.decisions.find((d) => d.workflow === wf)?.reason ?? "");
+  }
+  await reelsTick(env, now, runs);
+}
 
-  const wf = p.dispatch;
+async function dispatch(env: Env, now: Date, wf: string, reason: string) {
   const res = await gh(env, `/actions/workflows/${wf}/dispatches`, { method: "POST", body: JSON.stringify({ ref: env.REF }) });
-  const reason = p.decisions.find((d) => d.workflow === wf)?.reason ?? "";
   if (res.status === 204) await logRow(env, now, wf, "dispatched", reason);
   else await logRow(env, now, wf, "error", `dispatch failed: HTTP ${res.status} ${(await res.text()).slice(0, 200)}`);
+}
+
+const REELS_MODE = reelsConfig.mode as "dry-run" | "draft" | "live";
+
+/**
+ * Whether the current reels mode has nothing left to do: today's slot has a journal row (live,
+ * dry-run), or the one draft exists (draft). Throws if D1 can't be read.
+ */
+async function reelsSettled(env: Env, now: Date): Promise<boolean> {
+  const row =
+    REELS_MODE === "draft"
+      ? await env.DB.prepare("SELECT 1 AS x FROM reels_journal WHERE mode = 'draft' AND channel_id = ? LIMIT 1").bind(reelsConfig.channel.id).first()
+      : await env.DB.prepare("SELECT 1 AS x FROM reels_journal WHERE date_uk = ? AND slot = ? AND mode = ? LIMIT 1").bind(ukClock(now).date, REELS.slot, REELS_MODE).first();
+  return !!row;
+}
+
+async function reelsTick(env: Env, now: Date, runs: readonly RunInfo[]) {
+  let settled = false;
+  try {
+    settled = await reelsSettled(env, now);
+  } catch (e) {
+    // Journal unreadable (e.g. migration not applied): dispatch anyway; the job's pre-flight says why.
+    console.error(`reels_journal unavailable: ${String(e)}`);
+  }
+  const d = reelsDecision(now, runs, settled);
+  console.log(JSON.stringify({ workflow: REELS.workflow, action: d.dispatch ? "dispatch" : "idle", reason: d.reason }));
+  if (d.dispatch) await dispatch(env, now, REELS.workflow, `${d.reason} (mode ${REELS_MODE})`);
+}
+
+interface ReelsJournalRow {
+  folder: string;
+  mode: string;
+  status: string;
+  date_uk: string;
+  slot: string;
+  updated_at: string;
+  note: string | null;
+}
+
+/** One-line reels status plus the last few journal rows, for /health. */
+async function reelsHealth(env: Env, now: Date) {
+  const { date } = ukClock(now);
+  const window = `window ${REELS.window.start}–${REELS.window.cutoff} UK, publish ${REELS.time} UK`;
+  try {
+    const recent = (
+      await env.DB.prepare("SELECT folder, mode, status, date_uk, slot, updated_at, note FROM reels_journal ORDER BY updated_at DESC LIMIT 5").all<ReelsJournalRow>()
+    ).results.map((r) => ({ ...r, note: r.note ? r.note.slice(0, 160) : null }));
+    const today = (
+      await env.DB.prepare("SELECT folder, status FROM reels_journal WHERE date_uk = ? AND slot = ? AND mode = ? ORDER BY created_at LIMIT 1")
+        .bind(date, REELS.slot, REELS_MODE)
+        .first<{ folder: string; status: string }>()
+    );
+    const state = today ? `${today.status} (${today.folder})` : "no entry yet";
+    return { line: `mode ${REELS_MODE} · ${date} ${REELS.slot}: ${state} · ${window}`, recent };
+  } catch (e) {
+    return { line: `mode ${REELS_MODE} · journal unavailable: ${String(e).slice(0, 120)} · ${window}`, recent: [] };
+  }
 }
 
 async function health(env: Env): Promise<Response> {
@@ -99,7 +163,7 @@ async function health(env: Env): Promise<Response> {
     const r = await gh(env, "/actions/workflows?per_page=1");
     token = r.ok ? "ok" : r.status === 401 ? "invalid" : `HTTP ${r.status}`;
   }
-  const status = await siteStatus(env, now);
+  const [status, reels] = await Promise.all([siteStatus(env, now), reelsHealth(env, now)]);
   let log: { ts: string; workflow: string; action: string; detail: string | null }[] = [];
   let logError: string | null = null;
   try {
@@ -113,7 +177,7 @@ async function health(env: Env): Promise<Response> {
     now: now.toISOString(),
     token,
     repo: env.REPO,
-    workflows: WORKFLOWS,
+    workflows: [...WORKFLOWS, REELS.workflow],
     lastDispatch,
     site: {
       url: env.SITE_URL,
@@ -121,6 +185,7 @@ async function health(env: Env): Promise<Response> {
       dataAgeMinutes: status.ageMs === null ? null : Math.round(status.ageMs / 60_000),
       error: status.error,
     },
+    reels,
     recent: logError ?? log,
   };
   return new Response(JSON.stringify(body, null, 2), { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });

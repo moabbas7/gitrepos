@@ -4,7 +4,7 @@
  * social-render.test.ts and social-job.test.ts.
  */
 import { describe, expect, it, vi } from "vitest";
-import { allowedTags, buildCaption, contentFilterHit, pickHashtags, STAR_WORDS, validateCaption, validateSlideCopy } from "@/lib/social/caption";
+import { allowedTags, buildCaption, contentFilterHit, pickHashtags, STAR_WORDS, validateCaption, validateSlideCopy, WEEKLY_HEADLINE } from "@/lib/social/caption";
 import { SOCIAL, validateSocialConfig } from "@/lib/social/config";
 import { generateCopy, hasUsableSummary, moneyAngleAllowed, MONEY_ANGLE, plainHeadline, rotateAngle, SAFE_ANGLES, templateCopy } from "@/lib/social/copy";
 import { slotFromId, slotsBetween, ukDay, ukToUtc, weekStartUk, weeklyEyebrow } from "@/lib/social/schedule";
@@ -59,17 +59,38 @@ describe("config", () => {
 describe("cover headline", () => {
   const five = [1, 2, 3, 4, 5].map((i) => repo(i));
 
-  it("every safe angle starts with the number, has no star word and passes validation", () => {
-    for (const kind of ["daily", "weekly"] as const) {
-      const n = SOCIAL.repos[kind];
-      for (const a of SAFE_ANGLES[kind]) {
-        const h = a.replace("{n}", String(n));
-        expect(plainHeadline(h).split(" ")[0]).toBe(String(n));
-        expect(STAR_WORDS.test(h)).toBe(false);
-        const copy: PostCopy = { ...templateCopy(n === 5 ? five : [...five, ...[6, 7, 8, 9, 10].map((i) => repo(i))], kind, "x", NOW), headline: h };
-        expect(validateSlideCopy(copy, n)).toEqual([]);
-      }
+  it("every daily angle starts with the number, has no star word and passes validation", () => {
+    const n = SOCIAL.repos.daily;
+    for (const a of SAFE_ANGLES.daily) {
+      const h = a.replace("{n}", String(n));
+      expect(plainHeadline(h).split(" ")[0]).toBe(String(n));
+      expect(STAR_WORDS.test(h)).toBe(false);
+      const copy: PostCopy = { ...templateCopy(five, "daily", "x", NOW), headline: h };
+      expect(validateSlideCopy(copy, n, { kind: "daily" })).toEqual([]);
     }
+  });
+
+  const ten = [...five, ...[6, 7, 8, 9, 10].map((i) => repo(i))];
+
+  it("the Friday recap always uses the fixed headline and hook", async () => {
+    expect(WEEKLY_HEADLINE).toBe("Trending repos you [[missed]] this week");
+    for (const id of ["weekly-2026-12-18", "weekly-2026-12-25"]) {
+      const t = templateCopy(ten, "weekly", id, NOW);
+      expect(t.headline).toBe(WEEKLY_HEADLINE);
+      expect(t.hook).toBe("Trending repos you missed this week");
+      expect(validateSlideCopy(t, 10, { kind: "weekly" })).toEqual([]);
+    }
+    expect(validateSlideCopy({ ...templateCopy(ten, "weekly", "x", NOW), headline: "10 repos you [[missed]] this week" }, 10, { kind: "weekly" }).join()).toMatch(/weekly headline/);
+    // Gemini's own headline/hook are replaced; its repo copy is kept.
+    const body = JSON.stringify({
+      hook: "Big week for agents",
+      headline: "10 GitHub repos [[taking off]] this week",
+      repos: ten.map((r) => ({ line: `${r.name} does a thing.`, points: ["Runs fast", "Ships a CLI"], paragraph: `${r.name} does a useful thing.` })),
+    });
+    const fetchImpl = (async () => new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: body }] } }] }), { status: 200 })) as unknown as typeof fetch;
+    const ai = await generateCopy(ten, "weekly", { seed: "weekly-2026-12-18", now: NOW, moneyWords: [], gemini: { apiKey: "k", fetchImpl } });
+    expect(ai).toMatchObject({ source: "ai", headline: WEEKLY_HEADLINE, hook: "Trending repos you missed this week" });
+    expect(ai.repos[0].line).toBe("tool1 does a thing.");
   });
 
   it("rejects a headline without the number first, with star words, or with a money claim", () => {
@@ -83,11 +104,11 @@ describe("cover headline", () => {
     expect(errs("5 repos you [[shouldn't miss]] today.").join()).toMatch(/full stop/);
   });
 
-  it("rotates: consecutive daily slots never share an angle, the weekly changes each week", () => {
-    const ids = ["daily-2026-12-14-0621", "daily-2026-12-14-2027", "daily-2026-12-15-0621", "daily-2026-12-15-2027"];
+  it("rotates: consecutive daily slots never share an angle, and every angle is used", () => {
+    const ids = ["daily-2026-12-14-0621", "daily-2026-12-15-0621", "daily-2026-12-16-0621", "daily-2026-12-17-0621"];
     const angles = ids.map((id) => rotateAngle("daily", id));
     for (let i = 1; i < angles.length; i++) expect(angles[i]).not.toBe(angles[i - 1]);
-    expect(rotateAngle("weekly", "weekly-2026-12-18")).not.toBe(rotateAngle("weekly", "weekly-2026-12-25"));
+    expect(new Set(angles).size).toBe(SAFE_ANGLES.daily.length);
   });
 
   it("the template never uses the money angle", () => {
@@ -217,7 +238,7 @@ describe("selection", () => {
   });
 
   it("the repeat rule: 14 days for dailies, same-day for everything, recap exempt", () => {
-    const slotAt = new Date("2026-12-18T20:27:00Z");
+    const slotAt = new Date("2026-12-18T20:27:00Z"); // any later slot on the same UK day
     const h = (repoId: number, iso: string, kind: PostedRepo["kind"] = "daily"): PostedRepo => ({ repoId, slotAt: new Date(iso), kind, ukDay: ukDay(new Date(iso)) });
     const history = [
       h(1, "2026-12-05T06:21:00Z"), // 13.6 days before: excluded for dailies
@@ -243,7 +264,7 @@ describe("UK schedule (GMT/BST)", () => {
 
   it("lists slots with stable ids; the recap only on Fridays", () => {
     const s = slotsBetween(new Date("2026-12-17T23:00:00Z"), new Date("2026-12-19T00:00:00Z"), SOCIAL);
-    expect(s.map((x) => x.id)).toEqual(["daily-2026-12-18-0621", "weekly-2026-12-18", "daily-2026-12-18-2027"]);
+    expect(s.map((x) => x.id)).toEqual(["daily-2026-12-18-0621", "weekly-2026-12-18"]);
     expect(s[1].at.toISOString()).toBe("2026-12-18T10:41:00.000Z");
   });
 

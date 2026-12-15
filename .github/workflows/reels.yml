@@ -1,0 +1,62 @@
+name: reels (Instagram reels via Buffer)
+
+# Picks up today's evening reel from Instinct's private Drive folder and, depending on the mode in
+# config/reels.json (dry-run | draft | live, default dry-run; only Mir changes it), validates it,
+# makes the one approved Buffer draft, or schedules it for 20:42 UK. Journal: D1 reels_journal.
+# Rules: lib/reels/run.ts. Dispatched by the gitrepos-cron Worker every 10 minutes in the
+# 19:30–20:25 UK pickup window; no GitHub cron.
+#
+# Manual dry run (Actions -> reels -> Run workflow, dry_run ticked): reads the log and today's
+# reel, reports what it finds, makes no Buffer calls. Outside the window it records nothing.
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Force dry-run: read Drive and report, no Buffer calls"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: write # start a deploy-only site rebuild after scheduling (the reel shows on /latest)
+
+concurrency:
+  group: reels
+  cancel-in-progress: false
+
+jobs:
+  reels:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GITHUB_TOKEN: ${{ secrets.GH_PAT || github.token }}
+      DATA_PUSH_TOKEN: ${{ github.token }}
+      GDRIVE_SA_KEY: ${{ secrets.GDRIVE_SA_KEY }}
+      GDRIVE_REELS_FOLDER_ID: ${{ vars.GDRIVE_REELS_FOLDER_ID }}
+      GDRIVE_REELS_LOG_FILE_ID: ${{ vars.GDRIVE_REELS_LOG_FILE_ID }}
+      BUFFER_API_KEY: ${{ secrets.BUFFER_API_KEY }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      D1_DATABASE_ID: ${{ secrets.D1_DATABASE_ID }}
+      D1_DAILY_WRITE_BUDGET: ${{ vars.D1_DAILY_WRITE_BUDGET || '80000' }}
+      REELS_DRY_RUN: ${{ inputs.dry_run && '1' || '' }}
+    steps:
+      # The repo is public, so its Actions logs are too: never show the Drive IDs.
+      - name: Mask Drive IDs
+        run: |
+          [ -n "$GDRIVE_REELS_FOLDER_ID" ] && echo "::add-mask::$GDRIVE_REELS_FOLDER_ID"
+          [ -n "$GDRIVE_REELS_LOG_FILE_ID" ] && echo "::add-mask::$GDRIVE_REELS_LOG_FILE_ID"
+          true
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Pre-flight checks (secrets, D1, migrations)
+        run: npx tsx scripts/preflight.ts
+      - name: Reels
+        run: npm run job:reels
