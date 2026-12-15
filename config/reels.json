@@ -1,9 +1,9 @@
 {
   "$comment": "Instagram reels from Instinct's Drive folder (jobs/reels.ts). mode: dry-run (reads Drive, zero Buffer calls) | draft (one Buffer draft of draftFolder, no dueAt) | live (schedules today's evening reel). Only Mir changes mode and draftFolder. Times are UK local (Europe/London). The Drive folder and log file IDs are GitHub Actions variables, never in this repo.",
-  "mode": "dry-run",
+  "mode": "draft",
   "channel": { "id": "6b1ebae4ce80d47a499e1423", "service": "instagram" },
   "slot": "evening",
   "time": "20:42",
   "window": { "start": "19:30", "cutoff": "20:25" },
-  "draftFolder": null
+  "draftFolder": "gitrepos_insta_001"
 }

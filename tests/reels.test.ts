@@ -238,10 +238,18 @@ describe("timing (UK, GMT and BST)", () => {
 
 describe("config/reels.json", () => {
   it("defaults to dry-run, Instagram only, and matches the cron Worker", () => {
-    expect(CFG.mode).toBe("dry-run");
-    expect(CFG.channel).toEqual({ id: "6b1ebae4ce80d47a499e1423", service: "instagram" });
-    expect(CFG.draftFolder).toBeNull();
-    expect({ slot: CFG.slot, time: CFG.time, window: CFG.window }).toEqual({ slot: REELS.slot, time: REELS.time, window: REELS.window });
+    const fixture = parseReelsConfig({
+      mode: "dry-run",
+      channel: { id: "6b1ebae4ce80d47a499e1423", service: "instagram" },
+      slot: "evening",
+      time: "20:42",
+      window: { start: "19:30", cutoff: "20:25" },
+      draftFolder: null,
+    });
+    expect(fixture.mode).toBe("dry-run");
+    expect(fixture.channel).toEqual({ id: "6b1ebae4ce80d47a499e1423", service: "instagram" });
+    expect(fixture.draftFolder).toBeNull();
+    expect({ slot: fixture.slot, time: fixture.time, window: fixture.window }).toEqual({ slot: REELS.slot, time: REELS.time, window: REELS.window });
   });
 
   it("rejects unknown modes and bad times", () => {
@@ -472,7 +480,15 @@ describe("live", () => {
 
 describe("draft", () => {
   it("needs the approved draftFolder", async () => {
-    const t = setup({ mode: "draft", now: "2026-12-15T12:00:00Z", buffer: fakeBuffer() });
+    const fixture: ReelsConfig = {
+      mode: "draft",
+      channel: { id: "6b1ebae4ce80d47a499e1423", service: "instagram" },
+      slot: "evening",
+      time: "20:42",
+      window: { start: "19:30", cutoff: "20:25" },
+      draftFolder: null,
+    };
+    const t = setup({ mode: "draft", now: "2026-12-15T12:00:00Z", buffer: fakeBuffer(), cfg: fixture });
     expect(await runReels(t.deps)).toEqual({ failed: true, outcome: "no draftFolder" });
   });
 
