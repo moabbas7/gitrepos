@@ -138,8 +138,8 @@ async function writePost(id: string, kind: PostKind, slotAt: Date, eyebrow: stri
   mkdirSync(dir, { recursive: true });
   const copy = await generateCopy(picked, kind, { seed: id, now, moneyWords: SOCIAL.moneyWords });
   const tags = pickHashtags(picked, SOCIAL.hashtags);
-  const caption = buildCaption(copy, tags, SOCIAL.cta);
-  const errors = validateCaption(caption, { cta: SOCIAL.cta, allowedTags: allowedTags(SOCIAL.hashtags), repoNames: picked.map((r) => r.name) });
+  const caption = buildCaption(copy, tags, SOCIAL.cta, SOCIAL.promo);
+  const errors = validateCaption(caption, { cta: SOCIAL.cta, promo: SOCIAL.promo, allowedTags: allowedTags(SOCIAL.hashtags), repoNames: picked.map((r) => r.name) });
   const assets = await loadAssets(picked);
   const pngs = await renderCarousel(
     { kind, eyebrow, sub, repos: picked, copy, handle: SOCIAL.handle, price: priceLabel("story", "GBP"), site: SITE_URL },

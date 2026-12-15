@@ -27,6 +27,7 @@ This guide covers the automated carousels. The code enforces every **must** belo
 <repo 5 sentence>
 
 Comment LINK for every link.
+Want your repo or product promoted next? DM us now.
 
 #opensource #github #tag3 #tag4 #tag5
 ```
@@ -36,8 +37,9 @@ Comment LINK for every link.
    - Good: "The repos developers starred overnight:", "Four tools that read your code for you:", "This week's biggest climbers:".
    - The first repo sentence follows the colon on the same line, like the reference.
 2. **One short paragraph per repo (must),** in slide order. It starts with the repo's **name** as written on GitHub (e.g. "Sculta", not "wrong-nebula/sculta"; the owner is on the slide).
-   - Then what it does: 1–2 sentences, with concrete features. At most **280 characters** per repo in a daily and about **200** in the 10-repo recap, so the caption stays within 2,200.
+   - Then what it does: 1–2 sentences, with concrete features. At most **280 characters** per repo in a daily and about **196** in the 10-repo recap, so the caption stays within 2,200.
 3. **CTA (must, exact text):** `Comment LINK for every link.` on its own line.
+   - **Promo (must, exact text):** `Want your repo or product promoted next? DM us now.` on the line directly under the CTA, with no blank line between them (`config/social.json` → `promo`).
 4. **Blank line, then exactly 5 hashtags (must),** lowercase, space-separated, on one line, nothing after them.
 5. **Length (must):** 2,200 characters at most (Instagram's limit; TikTok photo posts allow more, so the same caption works on both).
 6. **No URLs** in the caption. Instagram doesn't link them, and the CTA covers it.

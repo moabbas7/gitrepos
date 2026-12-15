@@ -37,7 +37,7 @@ export function cand(id: number, over: Partial<Candidate> = {}): Candidate {
 }
 
 const cfgTags = allowedTags(SOCIAL.hashtags);
-const caption = (copy: PostCopy, repos: SocialRepo[]) => buildCaption(copy, pickHashtags(repos, SOCIAL.hashtags), SOCIAL.cta);
+const caption = (copy: PostCopy, repos: SocialRepo[]) => buildCaption(copy, pickHashtags(repos, SOCIAL.hashtags), SOCIAL.cta, SOCIAL.promo);
 
 describe("config", () => {
   it("ships a valid config with exactly 5 / 10 repos", () => {
@@ -173,9 +173,26 @@ describe("caption", () => {
       const rs = Array.from({ length: n }, (_, i) => repo(i + 1, { description: `A very long description that goes on about features number ${i} `.repeat(6) }));
       const kind = n === 5 ? "daily" : "weekly";
       const text = caption(templateCopy(rs, kind, `${kind}-2026-12-18`, NOW), rs);
-      expect(validateCaption(text, { cta: SOCIAL.cta, allowedTags: cfgTags, repoNames: rs.map((r) => r.name) })).toEqual([]);
+      expect(validateCaption(text, { cta: SOCIAL.cta, promo: SOCIAL.promo, allowedTags: cfgTags, repoNames: rs.map((r) => r.name) })).toEqual([]);
       expect(text.length).toBeLessThanOrEqual(2200);
     }
+  });
+
+  it("puts the promo line directly under the CTA, then a blank line and the 5 hashtags", () => {
+    const rs = [1, 2, 3, 4, 5].map((i) => repo(i));
+    const text = caption(templateCopy(rs, "daily", "daily-2026-12-14-0621", NOW), rs);
+    expect(SOCIAL.promo).toBe("Want your repo or product promoted next? DM us now.");
+    expect(text).toContain(`\n\nComment LINK for every link.\nWant your repo or product promoted next? DM us now.\n\n#opensource #github `);
+    expect(text.split("\n").at(-1)!.split(" ")).toHaveLength(5);
+  });
+
+  it("rejects a promo with a URL, hashtag or line break", () => {
+    const errs = (promo: unknown) => validateSocialConfig({ ...SOCIAL, promo }).errors.join();
+    expect(errs(SOCIAL.promo)).toBe("");
+    expect(errs("DM us at https://x.y.")).toMatch(/promo/);
+    expect(errs("DM us #now.")).toMatch(/promo/);
+    expect(errs("DM us.\nNow.")).toMatch(/promo/);
+    expect(errs(undefined)).toMatch(/promo/);
   });
 
   it("has exactly 5 lowercase approved hashtags, the fixed two first", () => {
@@ -193,13 +210,16 @@ describe("caption", () => {
   it("flags emojis, URLs, a missing CTA, unknown hashtags and a missing repo", () => {
     const rs = [repo(1)];
     const ok = caption(templateCopy(rs, "daily", "s", NOW), rs);
-    const v = (t: string) => validateCaption(t, { cta: SOCIAL.cta, allowedTags: cfgTags, repoNames: ["tool1"] });
+    const v = (t: string) => validateCaption(t, { cta: SOCIAL.cta, promo: SOCIAL.promo, allowedTags: cfgTags, repoNames: ["tool1"] });
     expect(v(ok)).toEqual([]);
     expect(v(ok.replace("tool1", "tool1 🚀")).join()).toMatch(/emoji/i);
     expect(v(ok.replace("tool1", "tool1 https://x.y")).join()).toMatch(/url/i);
     expect(v(ok.replace(SOCIAL.cta, "")).join()).toMatch(/CTA/i);
+    expect(v(ok.replace(`\n${SOCIAL.promo}`, "")).join()).toMatch(/under the CTA/);
+    expect(v(ok.replace(SOCIAL.promo, "Want a feature? DM us.")).join()).toMatch(/under the CTA/);
+    expect(v(ok.replace(SOCIAL.promo, `${SOCIAL.promo}\nExtra line.`)).join()).toMatch(/under the CTA/);
     expect(v(ok.replace("#github", "#crypto")).join()).toMatch(/hashtag/i);
-    expect(validateCaption(ok, { cta: SOCIAL.cta, allowedTags: cfgTags, repoNames: ["other"] }).join()).toMatch(/other/);
+    expect(validateCaption(ok, { cta: SOCIAL.cta, promo: SOCIAL.promo, allowedTags: cfgTags, repoNames: ["other"] }).join()).toMatch(/other/);
   });
 });
 

@@ -117,9 +117,9 @@ export async function buildPost(slot: Slot, repos: Parameters<typeof generateCop
   const moneyOk = moneyAngleAllowed(repos, SOCIAL.moneyWords);
   const tags = pickHashtags(repos, SOCIAL.hashtags);
   const check = (copy: PostCopy) => {
-    const caption = buildCaption(copy, tags, SOCIAL.cta);
+    const caption = buildCaption(copy, tags, SOCIAL.cta, SOCIAL.promo);
     const errors = [
-      ...validateCaption(caption, { cta: SOCIAL.cta, allowedTags: allowedTags(SOCIAL.hashtags), repoNames: repos.map((r) => r.name) }),
+      ...validateCaption(caption, { cta: SOCIAL.cta, promo: SOCIAL.promo, allowedTags: allowedTags(SOCIAL.hashtags), repoNames: repos.map((r) => r.name) }),
       ...validateSlideCopy(copy, n, { moneyOk, kind: slot.kind }),
     ];
     return { caption, errors };

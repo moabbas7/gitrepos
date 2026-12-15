@@ -10,13 +10,15 @@ export { contentFilterHit } from "@/lib/content-filter";
 
 export const CAPTION_MAX = 2200;
 export const PARAGRAPH_MAX = 280;
+/** Characters kept free for the hook, CTA, promo line, hashtags and blank lines. */
+export const CAPTION_RESERVE = 213;
 
 /**
  * Per-repo paragraph budget so the whole caption fits 2,200 characters: 280 for a 5-repo daily,
- * about 200 for the 10-repo recap (hook, CTA, hashtags and blank lines reserved).
+ * about 196 for the 10-repo recap (hook, CTA, promo line, hashtags and blank lines reserved).
  */
 export function paragraphMax(repoCount: number): number {
-  return Math.min(PARAGRAPH_MAX, Math.floor((CAPTION_MAX - 160) / repoCount) - 2);
+  return Math.min(PARAGRAPH_MAX, Math.floor((CAPTION_MAX - CAPTION_RESERVE) / repoCount) - 2);
 }
 
 /** Never on a cover (content guide §4): "star", "stars", "starred", "starring". */
@@ -65,25 +67,25 @@ export function pickHashtags(repos: readonly SocialRepo[], cfg: SocialConfig["ha
 }
 
 /** Assembles the caption exactly as the guide lays it out (§2). */
-export function buildCaption(copy: Pick<PostCopy, "hook" | "repos">, hashtags: readonly string[], cta: string): string {
+export function buildCaption(copy: Pick<PostCopy, "hook" | "repos">, hashtags: readonly string[], cta: string, promo: string): string {
   const hook = copy.hook.trim().replace(/[:.\s]+$/, "");
   const [first, ...rest] = copy.repos.map((r) => r.paragraph.trim());
   const body = [`${hook}: ${first}`, ...rest].join("\n\n");
-  return `${body}\n\n${cta}\n\n${hashtags.join(" ")}`;
+  return `${body}\n\n${cta}\n${promo}\n\n${hashtags.join(" ")}`;
 }
 
 /**
  * Every "must" of the guide. Returns the broken rules (empty = OK). `allowedTags` is the set of
  * tags the config allows (fixed + fill + pool).
  */
-export function validateCaption(text: string, opts: { cta: string; allowedTags: ReadonlySet<string>; repoNames: readonly string[] }): string[] {
+export function validateCaption(text: string, opts: { cta: string; promo: string; allowedTags: ReadonlySet<string>; repoNames: readonly string[] }): string[] {
   const errors: string[] = [];
   if (text.length > CAPTION_MAX) errors.push(`longer than ${CAPTION_MAX} characters (${text.length})`);
   if (hasEmoji(text)) errors.push("contains an emoji");
   if (/https?:\/\/|www\./i.test(text)) errors.push("contains a URL");
   const parts = text.split("\n\n");
   const tagLine = parts[parts.length - 1] ?? "";
-  const ctaLine = parts[parts.length - 2] ?? "";
+  const [ctaLine = "", promoLine = "", ...extra] = (parts[parts.length - 2] ?? "").split("\n");
   const tags = tagLine.split(" ");
   if (tags.length !== HASHTAG_COUNT) errors.push(`needs exactly ${HASHTAG_COUNT} hashtags on the last line`);
   for (const t of tags) {
@@ -92,6 +94,7 @@ export function validateCaption(text: string, opts: { cta: string; allowedTags: 
   }
   if (new Set(tags).size !== tags.length) errors.push("duplicate hashtags");
   if (ctaLine !== opts.cta) errors.push(`CTA line must be exactly "${opts.cta}"`);
+  if (promoLine !== opts.promo || extra.length) errors.push(`the line under the CTA must be exactly "${opts.promo}"`);
   const paras = parts.slice(0, -2);
   if (paras.length !== opts.repoNames.length) errors.push(`needs one paragraph per repo (${opts.repoNames.length}), found ${paras.length}`);
   const hook = /^([^:\n]{2,60}):\s/.exec(paras[0] ?? "");

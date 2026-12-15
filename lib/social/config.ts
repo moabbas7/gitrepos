@@ -23,6 +23,8 @@ export interface SocialConfig {
   /** Exact repo count per carousel (never fewer: the slot is skipped instead). */
   repos: { daily: number; weekly: number };
   cta: string;
+  /** One line directly under the CTA (content guide §2). */
+  promo: string;
   /** Buffer channels to post to (ids from the social workflow's dry run). Empty = generate only. */
   channels: { id: string; service: "instagram" | "tiktok"; name?: string }[];
   hashtags: { fixed: string[]; fill: string[]; pool: HashtagRule[] };
@@ -50,6 +52,9 @@ export function validateSocialConfig(raw: unknown): { config: SocialConfig | nul
   if (!Number.isInteger(c.repeatDays) || c.repeatDays! < 1) errors.push("repeatDays must be a positive integer");
   if (!c.repos || c.repos.daily !== 5 || c.repos.weekly !== 10) errors.push("repos must be { daily: 5, weekly: 10 } (content guide §4)");
   if (typeof c.cta !== "string" || !c.cta.endsWith(".")) errors.push("cta must be a sentence");
+  if (typeof c.promo !== "string" || !/[.?]$/.test(c.promo) || c.promo.includes("\n") || /https?:\/\/|www\.|#/i.test(c.promo) || /\p{Extended_Pictographic}/u.test(c.promo)) {
+    errors.push("promo must be one sentence (no URL, hashtag, emoji or line break)");
+  }
   if (!Array.isArray(c.channels) || !c.channels.every((ch) => ch && typeof ch.id === "string" && ch.id.length > 0 && ["instagram", "tiktok"].includes(ch.service))) {
     errors.push('channels must be [{ "id": "<buffer channel id>", "service": "instagram" | "tiktok" }]');
   } else if (new Set(c.channels.map((ch) => ch.id)).size !== c.channels.length) errors.push("channel ids must be unique");
