@@ -150,7 +150,7 @@ describe("prices config", () => {
     expect(validatePrices(noEur)).toEqual({ prices: null, errors: ["packages.banner.EUR is missing"] });
 
     const bad = structuredClone(good);
-    bad.packages.story.GBP = { price: -1, was: 0 };
+    bad.packages.story.GBP = { price: -1, was: 0, checkout: "https://checkout.dodopayments.com/buy/pdt_x" };
     delete bad.packages.reel;
     expect(validatePrices(bad).errors).toEqual([
       "packages.story.GBP.price must be a positive number",
@@ -158,5 +158,20 @@ describe("prices config", () => {
       "packages.reel is missing",
     ]);
     expect(validatePrices({}).errors).toEqual(["`packages` must be an object"]);
+  });
+
+  it("requires a Dodo checkout link for every package and currency", () => {
+    const good = structuredClone(pricesJson) as { packages: Record<string, Record<string, Record<string, unknown>>> };
+    const missing = structuredClone(good);
+    delete missing.packages.sponsor.USD.checkout;
+    expect(validatePrices(missing).errors).toEqual([
+      "packages.sponsor.USD.checkout must be a link starting with https://checkout.dodopayments.com/buy/pdt_",
+    ]);
+
+    const wrongHost = structuredClone(good);
+    wrongHost.packages.banner.GBP.checkout = "https://example.com/buy/pdt_x";
+    expect(validatePrices(wrongHost).errors).toEqual([
+      "packages.banner.GBP.checkout must be a link starting with https://checkout.dodopayments.com/buy/pdt_",
+    ]);
   });
 });

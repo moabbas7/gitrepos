@@ -1,8 +1,8 @@
 import { ArrowUpRight } from "lucide-react";
 import Image from "next/image";
-import Link from "next/link";
 import type { Sponsor } from "@/lib/promote/config";
 import { Badge } from "./badges";
+import { BannerCheckoutLink } from "./banner-checkout-link";
 import { Container } from "./container";
 import { Price } from "./price";
 
@@ -10,7 +10,7 @@ import { Price } from "./price";
  * Slim sponsor bar above the header on every page (not sticky; only the header stays pinned).
  * Fixed 36px height and a single centred line that truncates, never wraps, so it can't shift the layout.
  * Shows the active banner sponsor from config/sponsors.json (slot "banner", picked by the
- * snapshot's day like the sidebar slot), otherwise an invitation to book it on /promote#banner.
+ * snapshot's day like the sidebar slot), otherwise an invitation that goes straight to the banner checkout in the visitor's currency.
  */
 export function SponsorBanner({ sponsor }: { sponsor: Sponsor | null }) {
   return (
@@ -53,13 +53,9 @@ function Invite() {
       <span aria-hidden className="hidden text-fg/50 sm:inline">
         ·{" "}
       </span>
-      <Link
-        href="/promote#banner"
-        prefetch={false}
-        className="text-fg underline decoration-fg/28 underline-offset-4 transition-colors hover:decoration-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-g1"
-      >
+      <BannerCheckoutLink className="text-fg underline decoration-fg/28 underline-offset-4 transition-colors hover:decoration-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-g1">
         Become the sponsor
-      </Link>
+      </BannerCheckoutLink>
       <span className="text-fg/50">
         {" "}
         · <Price pkg="banner" className="gr-num text-fg/64" />

@@ -123,12 +123,17 @@ export function formatPrice(amount: number, cur: Currency): string {
 export interface PriceEntry {
   price: number;
   was: number | null;
+  /** Dodo Payments payment link for this package in this currency. */
+  checkout: string;
 }
 export type Prices = Record<PackageId, Record<Currency, PriceEntry>>;
 
 const positive = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v > 0;
 
-/** Validates config/prices.json: every package needs every currency, with positive numbers. */
+const CHECKOUT_PREFIX = "https://checkout.dodopayments.com/buy/pdt_";
+const isCheckoutUrl = (v: unknown): v is string => typeof v === "string" && v.startsWith(CHECKOUT_PREFIX);
+
+/** Validates config/prices.json: every package needs every currency, with positive numbers and a Dodo checkout link. */
 export function validatePrices(raw: unknown): { prices: Prices | null; errors: string[] } {
   const pk = (raw as { packages?: unknown })?.packages as Record<string, unknown> | undefined;
   if (!pk || typeof pk !== "object") return { prices: null, errors: ["`packages` must be an object"] };
@@ -142,7 +147,7 @@ export function validatePrices(raw: unknown): { prices: Prices | null; errors: s
     }
     out[id] = {} as Record<Currency, PriceEntry>;
     for (const c of CURRENCIES) {
-      const e = row[c] as { price?: unknown; was?: unknown } | undefined;
+      const e = row[c] as { price?: unknown; was?: unknown; checkout?: unknown } | undefined;
       const where = `packages.${id}.${c}`;
       if (!e || typeof e !== "object") {
         errors.push(`${where} is missing`);
@@ -151,7 +156,8 @@ export function validatePrices(raw: unknown): { prices: Prices | null; errors: s
       if (!positive(e.price)) errors.push(`${where}.price must be a positive number`);
       const was = e.was ?? null;
       if (was !== null && !positive(was)) errors.push(`${where}.was must be a positive number or null`);
-      out[id][c] = { price: e.price as number, was: was as number | null };
+      if (!isCheckoutUrl(e.checkout)) errors.push(`${where}.checkout must be a link starting with ${CHECKOUT_PREFIX}`);
+      out[id][c] = { price: e.price as number, was: was as number | null, checkout: e.checkout as string };
     }
   }
   return errors.length ? { prices: null, errors } : { prices: out, errors };
@@ -171,6 +177,9 @@ export const wasLabel = (pkg: PackageId, cur: Currency) => {
   const w = PRICES[pkg][cur].was;
   return w === null ? null : formatPrice(w, cur);
 };
+
+/** The Dodo Payments checkout link for a package in the visitor's currency. */
+export const checkoutUrl = (pkg: PackageId, cur: Currency) => PRICES[pkg][cur].checkout;
 
 /** Whether any currency has a struck-through old price for this package. */
 export const hasWas = (pkg: PackageId) => CURRENCIES.some((c) => PRICES[pkg][c].was !== null);

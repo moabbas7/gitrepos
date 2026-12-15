@@ -14,7 +14,7 @@ import {
   type CheckResult,
   type PackageId,
 } from "@/lib/promote/booking";
-import { hasWas } from "@/lib/promote/currency";
+import { checkoutUrl, hasWas } from "@/lib/promote/currency";
 import { useCurrency } from "@/lib/promote/use-currency";
 import { cn } from "@/lib/utils";
 import { InstagramIcon } from "./brand-icons";
@@ -177,6 +177,12 @@ export function PromoteBooking() {
             )}
             <pre className="gr-glass overflow-x-auto rounded-2xl p-4 font-mono text-[13px] leading-relaxed whitespace-pre-wrap break-all text-fg">{message}</pre>
             <div className="flex flex-wrap items-center gap-3">
+              <Button asChild>
+                <a href={checkoutUrl(done.pkg, currency)} rel="noopener">
+                  Pay <Price pkg={done.pkg} className="gr-num" />
+                  <ArrowUpRight aria-hidden />
+                </a>
+              </Button>
               <CopyButton text={message} label="Copy message" />
               <Button asChild variant="secondary">
                 <a href={INSTAGRAM_DM_URL} target="_blank" rel="noopener">
