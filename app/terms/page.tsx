@@ -11,7 +11,7 @@ export const dynamic = "force-static";
 
 const copy = STATIC_COPY.terms;
 export const metadata: Metadata = pageMetadata({ title: copy.title, description: copy.description, path: "/terms", og: pageOgPath(copy.ogKey) });
-const UPDATED = "2026-11-30";
+const UPDATED = "2026-12-15";
 
 export default function Page() {
   return (
@@ -77,7 +77,7 @@ export default function Page() {
               <strong>Payment.</strong> We confirm your slot by DM first; you only pay once we&apos;ve approved your repo.
             </li>
             <li>
-              <strong>Refunds.</strong> If we can&apos;t post your promotion after you&apos;ve paid, you get a full refund. Once a promotion is live
+              <strong>Refunds.</strong> Declined bookings are fully refunded, and so is any promotion we can&apos;t post after you&apos;ve paid. Once a promotion is live
               it isn&apos;t refundable.
             </li>
             <li>
@@ -92,12 +92,12 @@ export default function Page() {
               <strong>Rankings.</strong> Paying never changes a repository&apos;s position in our rankings.
             </li>
             <li>
-              <strong>Sponsor slots.</strong> The website sponsor card runs for the agreed 7 days and the top banner for the agreed month. Each
-              appears from the first hourly site update on the start date (UTC) and is removed after the end date.
+              <strong>Sponsor slots.</strong> The website sponsor card runs for the agreed 7 days and the top banner for the agreed month. The
+              banner sponsorship renews monthly until cancelled. Each appears from the first hourly site update on the start date (UTC) and is removed after the end date.
             </li>
             <li>
-              <strong>Currency.</strong> Prices are shown in pounds in the UK, euros elsewhere in Europe and US dollars elsewhere, and you pay in the
-              currency agreed in the DM.
+              <strong>Currency.</strong> Prices are shown in pounds in the UK, euros elsewhere in Europe and US dollars elsewhere. Payments are
+              handled securely by Dodo Payments in USD, GBP or EUR at the price shown on the site.
             </li>
           </ul>
           <h2>Removal requests</h2>

@@ -40,9 +40,9 @@ const WHAT_YOU_GET = [
 ];
 
 const TIMELINE = [
-  { step: "Book", body: "Pick a package, check your link here, and send us the message by Instagram DM." },
-  { step: "Review", body: "We look at your repo and reply by DM, usually within 24 hours, with a date for your slot." },
-  { step: "Pay", body: "Only once we've approved your repo and agreed a date. We send payment details by DM." },
+  { step: "Check", body: "Pick a package and check your link here. It only takes a second." },
+  { step: "Book", body: `DM @${INSTAGRAM_HANDLE} to book. We review your repo and reply, usually within 24 hours, with a date.` },
+  { step: "Pay", body: "Once we've approved your repo, pay with the Pay button on this page, in USD, GBP or EUR." },
   { step: "Go live", body: "Your Story, Reel, sponsor card or banner goes live on the agreed date, and we send you the link." },
 ];
 
@@ -53,7 +53,7 @@ const FAQ: { q: string; a: ReactNode }[] = [
     q: "How do I pay?",
     a: (
       <>
-        {PAYMENT_NOTE} We send payment details in the same DM thread. There is no checkout on the site yet.
+        {PAYMENT_NOTE} Once we have, pay with the Pay button on this page, in USD, GBP or EUR.
       </>
     ),
   },
@@ -216,7 +216,7 @@ export default function Page() {
           </h2>
           <p className="mt-3 text-[17px] leading-relaxed text-fg">{PAYMENT_NOTE}</p>
           <p className="mt-2 text-[15px] leading-relaxed text-fg/64">
-            Full details are in our <Link href="/terms#promotions" className="text-fg underline decoration-fg/28 underline-offset-4">terms</Link>.
+            If you pay before we approve and we decline, you get a full refund. Full details are in our <Link href="/terms#promotions" className="text-fg underline decoration-fg/28 underline-offset-4">terms</Link>.
           </p>
         </section>
       </Container>
