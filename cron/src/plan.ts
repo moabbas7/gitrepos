@@ -28,7 +28,12 @@ const DAY = 24 * HOUR;
  * (a test checks). social.yml is dispatched 3 h and 1.5 h before each post.
  */
 export const SOCIAL_POSTS = { daily: ["06:21"], weekly: { weekday: 5 /* Fri */, time: "10:41" } } as const;
-export const SOCIAL_LEADS_MIN = [180, 90] as const;
+/**
+ * Minutes before each post that social.yml is dispatched: generate + push at 3 h, retry and
+ * re-check at 1.5 h, and a check run 30 min after the post that reads it back from Buffer
+ * (published or missed).
+ */
+export const SOCIAL_LEADS_MIN = [180, 90, -30] as const;
 
 /** UK offset from UTC at an instant, in ms (0 in GMT, 3,600,000 in BST). */
 function ukOffsetMs(d: Date): number {
@@ -48,21 +53,33 @@ export function ukWallToUtc(y: number, m: number, d: number, hh: number, mm: num
   return new Date(guess - ukOffsetMs(new Date(first)));
 }
 
-/** Dispatch instants for social.yml on the UK days around `now` (sorted). */
-export function socialDispatchTimes(now: Date): Date[] {
-  const off = ukOffsetMs(now);
-  const ukToday = new Date(now.getTime() + off);
-  const out: number[] = [];
-  for (let back = -1; back <= 1; back++) {
-    const day = new Date(Date.UTC(ukToday.getUTCFullYear(), ukToday.getUTCMonth(), ukToday.getUTCDate() + back));
-    const times: string[] = [...SOCIAL_POSTS.daily];
-    if (day.getUTCDay() === SOCIAL_POSTS.weekly.weekday) times.push(SOCIAL_POSTS.weekly.time);
-    for (const t of times) {
+export interface SocialSlot {
+  /** Same id as social_posts.id: daily-2026-12-14-0621 | weekly-2026-12-18 */
+  id: string;
+  at: Date;
+}
+
+/** Carousel post slots on the UK days from `back` days before `now` to `ahead` days after (sorted). */
+export function socialSlots(now: Date, back = 1, ahead = 1): SocialSlot[] {
+  const ukToday = new Date(now.getTime() + ukOffsetMs(now));
+  const out: SocialSlot[] = [];
+  for (let k = -back; k <= ahead; k++) {
+    const day = new Date(Date.UTC(ukToday.getUTCFullYear(), ukToday.getUTCMonth(), ukToday.getUTCDate() + k));
+    const ymd = day.toISOString().slice(0, 10);
+    const times: { t: string; id: string }[] = SOCIAL_POSTS.daily.map((t) => ({ t, id: `daily-${ymd}-${t.replace(":", "")}` }));
+    if (day.getUTCDay() === SOCIAL_POSTS.weekly.weekday) times.push({ t: SOCIAL_POSTS.weekly.time, id: `weekly-${ymd}` });
+    for (const { t, id } of times) {
       const [hh, mm] = t.split(":").map(Number);
-      const at = ukWallToUtc(day.getUTCFullYear(), day.getUTCMonth() + 1, day.getUTCDate(), hh, mm).getTime();
-      for (const lead of SOCIAL_LEADS_MIN) out.push(at - lead * MIN);
+      out.push({ id, at: ukWallToUtc(day.getUTCFullYear(), day.getUTCMonth() + 1, day.getUTCDate(), hh, mm) });
     }
   }
+  return out.sort((a, b) => a.at.getTime() - b.at.getTime());
+}
+
+/** Dispatch instants for social.yml on the UK days around `now` (sorted). */
+export function socialDispatchTimes(now: Date): Date[] {
+  const out: number[] = [];
+  for (const s of socialSlots(now)) for (const lead of SOCIAL_LEADS_MIN) out.push(s.at.getTime() - lead * MIN);
   return out.sort((a, b) => a - b).map((t) => new Date(t));
 }
 
@@ -89,6 +106,174 @@ export function reelsDecision(now: Date, runs: readonly RunInfo[], settled: bool
   const busy = runs.find((r) => r.workflow === REELS.workflow && isActive(r));
   if (busy) return { dispatch: false, reason: `reels run ${busy.id} is already ${busy.status}` };
   return { dispatch: true, reason: `reels pickup window ${REELS.window.start}–${REELS.window.cutoff} UK` };
+}
+
+/** Minutes after the publish time that reels.yml is dispatched once more to read the reel back. */
+export const REELS_CHECK_AFTER_MIN = 30;
+
+/**
+ * After a live reel's publish time: dispatch reels.yml once (outside the pickup window it only
+ * reports, after settling the reel against Buffer: PUBLISHED or ERROR). `scheduled`: today's live
+ * journal row is still SCHEDULED.
+ */
+export function reelsCheckDecision(now: Date, runs: readonly RunInfo[], scheduled: boolean): { dispatch: boolean; reason: string } {
+  const { minutes } = ukClock(now);
+  const from = hmMinutes(REELS.time) + REELS_CHECK_AFTER_MIN;
+  if (minutes < from || minutes >= from + 30) return { dispatch: false, reason: "not the reel check window" };
+  if (!scheduled) return { dispatch: false, reason: "no scheduled reel to check" };
+  const since = now.getTime() - (minutes - from) * MIN - 60_000;
+  const ran = runs.find((r) => r.workflow === REELS.workflow && Date.parse(r.createdAt) >= since);
+  if (ran) return { dispatch: false, reason: `reels run ${ran.id} already checked it` };
+  return { dispatch: true, reason: `reel check ${REELS_CHECK_AFTER_MIN} min after the ${REELS.time} UK publish time` };
+}
+
+// ---------------------------------------------------------------------------
+// Alerts (/health): a post that didn't go out must show up, not stay silent
+// ---------------------------------------------------------------------------
+
+/** A carousel or reel not confirmed sent this long after its slot is an alert. */
+export const ALERT_AFTER_MS = 60 * MIN;
+const ALERT_WINDOW_MS = 48 * HOUR;
+
+export interface Alert {
+  kind: "social" | "reels" | "buffer";
+  message: string;
+  /** When the problem became an alert (ms): tick() logs it to dispatch_log on the first tick after. */
+  since: number | null;
+}
+
+export interface SocialPostRow {
+  id: string;
+  slot_at: string;
+  status: string;
+  error: string | null;
+  buffer_ids?: string | null;
+  meta?: string | null;
+}
+
+export interface SocialHealth {
+  ok: boolean;
+  slots: { id: string; at: string; status: string; error: string | null; links: string[] }[];
+  alerts: Alert[];
+}
+
+const links = (meta: string | null | undefined): string[] => {
+  try {
+    return Object.values((JSON.parse(meta ?? "{}") as { links?: Record<string, string | null> }).links ?? {}).filter((x): x is string => !!x);
+  } catch {
+    return [];
+  }
+};
+
+/**
+ * Carousel slots of the last 48 h (+ the next one): each must be `published` (Buffer confirmed it
+ * sent) within an hour of its slot. Missing rows (the workflow never ran), failed, missed, still
+ * pushed (unconfirmed) or skipped for lack of safe repos are alerts; a skip-post skip is not.
+ */
+export function socialHealth(now: Date, rows: readonly SocialPostRow[]): SocialHealth {
+  const t = now.getTime();
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  const slots = socialSlots(now, 3, 1).filter((s) => s.at.getTime() >= t - ALERT_WINDOW_MS);
+  const next = slots.find((s) => s.at.getTime() > t);
+  const shown = [...slots.filter((s) => s.at.getTime() <= t).slice(-4), ...(next ? [next] : [])];
+  const alerts: Alert[] = [];
+  for (const s of slots) {
+    const due = s.at.getTime() + ALERT_AFTER_MS;
+    if (due > t) continue;
+    const r = byId.get(s.id);
+    const when = s.at.toISOString().slice(0, 16) + "Z";
+    if (!r) alerts.push({ kind: "social", message: `carousel ${s.id} (${when}): no post was generated (did social.yml run?)`, since: due });
+    else if (r.status === "published") continue;
+    else if (r.status === "skipped" && (r.error ?? "").startsWith("skip-post:")) continue;
+    else {
+      const what = r.status === "pushed" ? "pushed but not confirmed sent by Buffer" : r.status;
+      alerts.push({ kind: "social", message: `carousel ${s.id} (${when}): ${what}${r.error ? `: ${r.error.slice(0, 200)}` : ""}`, since: due });
+    }
+  }
+  return {
+    ok: alerts.length === 0,
+    slots: shown.map((s) => {
+      const r = byId.get(s.id);
+      return { id: s.id, at: s.at.toISOString(), status: r?.status ?? (s.at.getTime() > t ? "upcoming" : "none"), error: r?.error?.slice(0, 200) ?? null, links: links(r?.meta) };
+    }),
+    alerts,
+  };
+}
+
+export interface ReelRow {
+  folder: string;
+  date_uk: string;
+  slot: string;
+  slot_at: string | null;
+  status: string;
+  note: string | null;
+}
+
+const REEL_BAD = ["ERROR", "NEEDS_REVIEW", "CHECK", "FAILED", "IN_FLIGHT", "SKIPPED"];
+
+/**
+ * Live reels of the last 48 h: anything but PUBLISHED is an alert once its slot is an hour past
+ * (SCHEDULED then means Buffer hasn't confirmed it sent), and so is no journal row at all for the
+ * latest slot whose pickup cutoff has passed (the reels workflow never recorded anything).
+ */
+export function reelsAlerts(now: Date, rows: readonly ReelRow[], live: boolean): Alert[] {
+  if (!live) return [];
+  const t = now.getTime();
+  const alerts: Alert[] = [];
+  const recent = rows.filter((r) => Date.parse(r.slot_at ?? `${r.date_uk}T12:00:00Z`) >= t - ALERT_WINDOW_MS);
+  for (const r of recent) {
+    const slot = r.slot_at ? Date.parse(r.slot_at) : null;
+    const label = `reel ${r.folder} (${r.date_uk} ${r.slot})`;
+    if (REEL_BAD.includes(r.status)) alerts.push({ kind: "reels", message: `${label}: ${r.status}${r.note ? `: ${r.note.slice(0, 200)}` : ""}`, since: slot !== null ? slot + ALERT_AFTER_MS : null });
+    else if (r.status === "SCHEDULED" && slot !== null && slot + ALERT_AFTER_MS <= t)
+      alerts.push({ kind: "reels", message: `${label}: scheduled but not confirmed sent by Buffer ${Math.round((t - slot) / MIN)} min after its slot`, since: slot + ALERT_AFTER_MS });
+  }
+  // The latest UK day whose cutoff (+15 min for the last run) has passed must have a row.
+  const { date, minutes } = ukClock(now);
+  const cutoffPassed = minutes >= hmMinutes(REELS.window.cutoff) + 15;
+  const day = cutoffPassed ? date : ukClock(new Date(t - 24 * HOUR)).date;
+  if (!rows.some((r) => r.date_uk === day && r.slot === REELS.slot)) {
+    const [y, m, d] = day.split("-").map(Number);
+    const cut = ukWallToUtc(y, m, d, Number(REELS.window.cutoff.slice(0, 2)), Number(REELS.window.cutoff.slice(3))).getTime() + 15 * MIN;
+    alerts.push({ kind: "reels", message: `reel ${day} ${REELS.slot}: nothing recorded by the ${REELS.window.cutoff} UK cutoff (did reels.yml run?)`, since: cut });
+  }
+  return alerts;
+}
+
+/** Alerts that became due in the 10 minutes up to `now` (one dispatch_log row each, once). */
+export const newAlerts = (now: Date, alerts: readonly Alert[]) => alerts.filter((a) => a.since !== null && a.since <= now.getTime() && a.since > now.getTime() - 10 * MIN);
+
+/**
+ * Buffer's public GraphQL schema (introspection works without a key): the input fields our
+ * carousel and reel payloads depend on. A Buffer change shows up within the hour, before a slot.
+ */
+export const BUFFER_SCHEMA_QUERY = `query {
+  CreatePostInput: __type(name: "CreatePostInput") { inputFields { name defaultValue type { kind } } }
+  ImageAssetInput: __type(name: "ImageAssetInput") { inputFields { name } }
+  VideoAssetInput: __type(name: "VideoAssetInput") { inputFields { name } }
+  SchedulingType: __type(name: "SchedulingType") { enumValues { name } }
+}`;
+
+type SchemaData = {
+  CreatePostInput?: { inputFields: { name: string; defaultValue?: string | null; type: { kind: string } }[] } | null;
+  ImageAssetInput?: { inputFields: { name: string }[] } | null;
+  VideoAssetInput?: { inputFields: { name: string }[] } | null;
+  SchedulingType?: { enumValues: { name: string }[] } | null;
+};
+
+/** Fields we set on CreatePostInput (any other required field without a default is a problem). */
+const CREATE_POST_FIELDS = ["text", "channelId", "mode", "dueAt", "assets", "schedulingType", "metadata", "needsApproval", "saveToDraft"];
+
+export function bufferSchemaProblems(data: SchemaData | null | undefined): string[] {
+  const p: string[] = [];
+  const has = (t: { inputFields: { name: string }[] } | null | undefined, f: string) => !!t?.inputFields?.some((x) => x.name === f);
+  for (const f of ["channelId", "mode", "dueAt", "assets", "schedulingType", "saveToDraft"]) if (!has(data?.CreatePostInput, f)) p.push(`CreatePostInput has no "${f}"`);
+  for (const f of data?.CreatePostInput?.inputFields ?? [])
+    if (f.type.kind === "NON_NULL" && f.defaultValue == null && !CREATE_POST_FIELDS.includes(f.name)) p.push(`CreatePostInput now requires "${f.name}"`);
+  if (!has(data?.ImageAssetInput, "id")) p.push('ImageAssetInput has no "id" (carousel images)');
+  if (!has(data?.VideoAssetInput, "id")) p.push('VideoAssetInput has no "id" (reels)');
+  if (!data?.SchedulingType?.enumValues?.some((v) => v.name === "automatic")) p.push('SchedulingType has no "automatic"');
+  return p;
 }
 
 /** Start of the slot that `now` falls in (the latest slot start <= now). */

@@ -2,14 +2,18 @@
  * Buffer GraphQL API client (https://api.buffer.com, personal API key as a Bearer token).
  * Free plan: 10 scheduled posts per channel, 150 requests / 15 min, 600 / 24 h.
  *
- * Images are attached by public URL (`assets: [{ image: { url } }]`); Buffer copies the media to
- * its own storage when the post is created, so the URL only has to work at push time.
+ * Media is uploaded to Buffer's media service first (`upload`, tus single request) and attached by
+ * asset id (`assets: [{ image: { id } }]`). Buffer dropped `ImageAssetInput.url` in Dec 2026.
+ *
+ * Every created post is read back (`verifyPost`): it must be scheduled for automatic publishing at
+ * the slot time with every slide attached, or it is deleted again and the push fails loudly.
  *
  * The schema is introspected once per run (`schemaCheck`): the payload only uses fields the live
  * schema declares, and a missing field fails the post cleanly (logged) instead of guessing.
  */
 
 export const BUFFER_URL = "https://api.buffer.com";
+export const UPLOAD_URL = "https://uploads.buffer.com/uploads";
 
 export interface Channel {
   id: string;
@@ -19,6 +23,64 @@ export interface Channel {
   displayName?: string | null;
   isQueuePaused?: boolean | null;
   isDisconnected?: boolean | null;
+  organizationId?: string;
+}
+
+export interface Asset {
+  id: string;
+  status: string;
+  thumbnail: string | null;
+}
+
+/** A post as Buffer reports it (read back after creating it, and after its slot). */
+export interface BufferPost {
+  id: string;
+  text: string | null;
+  dueAt: string | null;
+  status: string | null;
+  schedulingType: string | null;
+  assetIds: (string | null)[];
+  externalLink?: string | null;
+  /** Buffer's publishing error, when status is "error". */
+  error?: string | null;
+}
+
+export const POST_FIELDS = "id text dueAt status schedulingType externalLink error { message } assets { id }";
+export type RawPost = {
+  id: string;
+  text?: string | null;
+  dueAt?: string | null;
+  status?: string | null;
+  schedulingType?: string | null;
+  externalLink?: string | null;
+  error?: { message?: string | null } | null;
+  assets?: { id?: string | null }[] | null;
+};
+export const toPost = (p: RawPost): BufferPost => ({
+  id: p.id,
+  text: p.text ?? null,
+  dueAt: p.dueAt ?? null,
+  status: p.status ?? null,
+  schedulingType: p.schedulingType ?? null,
+  assetIds: (p.assets ?? []).map((a) => a?.id ?? null),
+  externalLink: p.externalLink ?? null,
+  error: p.error?.message ?? null,
+});
+
+/**
+ * Why a created post isn't what we asked for, or null. Scheduled: status scheduled, automatic
+ * publishing, dueAt at the slot. Draft: status draft, automatic publishing. Both: every asset.
+ */
+export function verifyPost(p: BufferPost, want: { dueAt: Date | null; assets: number }): string | null {
+  const seen = `status=${p.status} schedulingType=${p.schedulingType} dueAt=${p.dueAt} assets=${p.assetIds.length}`;
+  const problems: string[] = [];
+  if (want.dueAt) {
+    if (p.status !== "scheduled") problems.push("not scheduled");
+    if (!p.dueAt || Date.parse(p.dueAt) !== want.dueAt.getTime()) problems.push(`dueAt is not ${want.dueAt.toISOString()}`);
+  } else if (p.status !== "draft") problems.push("not a draft");
+  if (p.schedulingType !== "automatic") problems.push("not automatic publishing (Buffer would only send a reminder)");
+  if (p.assetIds.length !== want.assets) problems.push(`${p.assetIds.length} of ${want.assets} images attached`);
+  return problems.length ? `Buffer post ${p.id} is not as asked: ${problems.join(", ")} (${seen})` : null;
 }
 
 export class BufferError extends Error {
@@ -99,9 +161,76 @@ export class BufferClient {
         "query($input: ChannelsInput!) { channels(input: $input) { id name service type displayName isQueuePaused isDisconnected } }",
         { input: { organizationId: org.id } },
       );
-      out.push(...r.channels);
+      out.push(...r.channels.map((c) => ({ ...c, organizationId: org.id })));
     }
     return out;
+  }
+
+  /** Single-request tus upload of media bytes (images and video, ≤100 MB). */
+  async upload(organizationId: string, bytes: Buffer, filename: string): Promise<Asset> {
+    const meta = [`filename ${Buffer.from(filename).toString("base64")}`, `organizationId ${Buffer.from(organizationId).toString("base64")}`].join(",");
+    this.requests++;
+    const res = await this.fetchImpl(UPLOAD_URL, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${this.opts.apiKey}`,
+        "Tus-Resumable": "1.0.0",
+        "Content-Type": "application/offset+octet-stream",
+        "Upload-Length": String(bytes.length),
+        "Upload-Metadata": meta,
+        "User-Agent": "gitrepos-social",
+      },
+      body: new Uint8Array(bytes),
+      signal: AbortSignal.timeout(300_000),
+    });
+    const text = await res.text();
+    if (res.status === 401 || res.status === 403) throw new BufferError(`Buffer rejected the API key (upload HTTP ${res.status})`, res.status);
+    if (res.status !== 201 && res.status !== 200) throw new BufferError(`Buffer upload HTTP ${res.status}: ${text.slice(0, 200)}`, res.status);
+    let j: { id?: string; status?: string; thumbnail?: string | null };
+    try {
+      j = JSON.parse(text);
+    } catch {
+      throw new BufferError(`Buffer upload returned non-JSON (HTTP ${res.status})`);
+    }
+    if (!j.id) throw new BufferError("Buffer upload returned no asset id");
+    return { id: j.id, status: j.status ?? "processing", thumbnail: j.thumbnail ?? null };
+  }
+
+  /** Polls until the asset is ready (5 s, doubling, capped at 60 s; about 8 minutes in all). */
+  async waitReady(organizationId: string, asset: Asset, maxWaitMs = 480_000): Promise<Asset> {
+    let a = asset;
+    let wait = 5_000;
+    let waited = 0;
+    while (a.status !== "ready") {
+      if (a.status === "failed") throw new BufferError(`Buffer could not process the media (asset ${a.id} failed)`);
+      if (waited >= maxWaitMs) throw new BufferError(`Buffer asset ${a.id} still ${a.status} after ${Math.round(waited / 1000)} s`);
+      await this.sleep(wait);
+      waited += wait;
+      wait = Math.min(wait * 2, 60_000);
+      const r = await this.gql<{ assets: { edges: { node: { id: string; status: string; thumbnail?: string | null } }[] } }>(
+        "query($input: AssetsInput!) { assets(input: $input) { edges { node { id status thumbnail } } } }",
+        { input: { organizationId, ids: [a.id] } },
+      );
+      const n = r.assets.edges.find((e) => e.node.id === a.id)?.node;
+      if (n) a = { id: n.id, status: n.status, thumbnail: n.thumbnail ?? a.thumbnail };
+    }
+    return a;
+  }
+
+  /** Uploads images in order and waits until each is ready; returns their asset ids. */
+  async uploadImages(organizationId: string, images: readonly Buffer[], prefix: string): Promise<string[]> {
+    const ids: string[] = [];
+    for (const [i, bytes] of images.entries()) {
+      const a = await this.waitReady(organizationId, await this.upload(organizationId, bytes, `${prefix}-${String(i + 1).padStart(2, "0")}.png`));
+      ids.push(a.id);
+    }
+    return ids;
+  }
+
+  async getPost(id: string): Promise<BufferPost> {
+    const r = await this.gql<{ post: RawPost | null }>(`query($input: PostInput!) { post(input: $input) { ${POST_FIELDS} } }`, { input: { id } });
+    if (!r.post) throw new BufferError(`Buffer post ${id} was not found`);
+    return toPost(r.post);
   }
 
   /** Reads the input types we use (one request, cached). */
@@ -118,25 +247,26 @@ export class BufferClient {
     const image = fields(r.ImageAssetInput) ?? [];
     const problems: string[] = [];
     for (const f of ["text", "channelId", "dueAt", "mode", "assets"]) if (!createPost.some((x) => x.name === f)) problems.push(`CreatePostInput has no "${f}"`);
-    if (!image.some((x) => x.name === "url")) problems.push('ImageAssetInput has no "url"');
+    if (!image.some((x) => x.name === "id")) problems.push('ImageAssetInput has no "id"');
     this.schema = { createPost, image, instagram: fields(r.InstagramPostMetadataInput), tiktok: fields(r.TikTokPostMetadataInput), problems };
     return this.schema;
   }
 
   /** The createPost input for one channel (exported for tests and the dry run). */
-  async buildInput(p: { channel: Pick<Channel, "id" | "service">; text: string; dueAt: Date; imageUrls: string[]; title: string; altTexts: string[] }) {
+  async buildInput(p: { channel: Pick<Channel, "id" | "service">; text: string; dueAt: Date | null; assetIds: string[]; title: string; altTexts: string[] }) {
     const s = await this.schemaCheck();
     if (s.problems.length) throw new BufferError(`Buffer schema changed: ${s.problems.join("; ")}`);
     const has = (name: string) => s.createPost.some((f) => f.name === name);
     const input: Record<string, unknown> = {
       text: p.text,
       channelId: p.channel.id,
-      mode: "customScheduled",
-      dueAt: p.dueAt.toISOString(),
-      assets: p.imageUrls.map((url, i) => ({
-        image: s.image.some((f) => f.name === "metadata") ? { url, metadata: { altText: p.altTexts[i] ?? "Carousel slide" } } : { url },
+      // dueAt null: a draft (draft test), never in the publishing schedule.
+      ...(p.dueAt ? { mode: "customScheduled", dueAt: p.dueAt.toISOString() } : { mode: "addToQueue", saveToDraft: true }),
+      assets: p.assetIds.map((id, i) => ({
+        image: s.image.some((f) => f.name === "metadata") ? { id, metadata: { altText: p.altTexts[i] ?? "Carousel slide" } } : { id },
       })),
     };
+    if (!p.dueAt && !has("saveToDraft")) throw new BufferError('Buffer schema has no CreatePostInput "saveToDraft"');
     if (has("schedulingType")) input.schedulingType = "automatic";
     if (has("needsApproval")) input.needsApproval = false;
     if (has("metadata")) {
@@ -176,24 +306,49 @@ export class BufferClient {
   }
 }
 
+/** A carousel to create: images as bytes (uploaded once per Buffer organization). dueAt null = draft. */
+export interface CarouselPost {
+  text: string;
+  dueAt: Date | null;
+  images: Buffer[];
+  title: string;
+  altTexts: string[];
+  /** Upload filename prefix (the post id). */
+  name: string;
+}
+
 /**
- * Creates the post on every channel; if any channel fails, deletes the ones already created so
- * nothing half-pushed stays in Buffer. Returns { channelId: bufferPostId }.
+ * Uploads the images, creates the post on every channel and reads each one back (verifyPost). If
+ * any channel fails or isn't as asked, deletes the ones already created so nothing half-pushed or
+ * wrongly scheduled stays in Buffer. Returns { channelId: bufferPostId }.
  */
-export async function pushToChannels(
-  client: BufferClient,
-  channels: readonly Pick<Channel, "id" | "service">[],
-  post: { text: string; dueAt: Date; imageUrls: string[]; title: string; altTexts: string[] },
-): Promise<Record<string, string>> {
+export async function pushToChannels(client: BufferClient, channels: readonly Pick<Channel, "id" | "service">[], post: CarouselPost): Promise<Record<string, string>> {
   const created: Record<string, string> = {};
   try {
+    const known = await client.channels();
+    const assetsByOrg = new Map<string, string[]>();
     for (const ch of channels) {
-      const input = await client.buildInput({ channel: ch, ...post });
+      const org = known.find((c) => c.id === ch.id)?.organizationId;
+      if (!org) throw new BufferError(`Buffer channel ${ch.id} was not found in any organization`);
+      if (!assetsByOrg.has(org)) assetsByOrg.set(org, await client.uploadImages(org, post.images, post.name));
+      const assetIds = assetsByOrg.get(org)!;
+      const input = await client.buildInput({ channel: ch, text: post.text, dueAt: post.dueAt, assetIds, title: post.title, altTexts: post.altTexts });
       created[ch.id] = await client.createPost(input);
+      const problem = verifyPost(await client.getPost(created[ch.id]), { dueAt: post.dueAt, assets: assetIds.length });
+      if (problem) throw new BufferError(problem);
     }
     return created;
   } catch (e) {
     for (const id of Object.values(created)) await client.deletePost(id).catch(() => {});
     throw e;
   }
+}
+
+/** What a pushed post's Buffer state means once its slot has passed. */
+export type Outcome = { kind: "sent"; link: string | null } | { kind: "error"; message: string } | { kind: "pending"; status: string | null };
+
+export function postOutcome(p: BufferPost): Outcome {
+  if (p.status === "sent") return { kind: "sent", link: p.externalLink ?? null };
+  if (p.status === "error") return { kind: "error", message: p.error ?? "Buffer reports a publishing error (no message)" };
+  return { kind: "pending", status: p.status };
 }

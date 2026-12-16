@@ -100,3 +100,21 @@ export async function waitForUrls(urls: readonly string[], opts: { fetchImpl?: t
   }
   return "unreachable";
 }
+
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
+
+/**
+ * The slide PNGs' bytes, in order, for uploading to Buffer (push may run hours after generate, so
+ * the bytes come from the published URLs, which waitForUrls has already checked).
+ */
+export async function downloadSlides(urls: readonly string[], fetchImpl: typeof fetch = fetch): Promise<Buffer[]> {
+  const out: Buffer[] = [];
+  for (const u of urls) {
+    const res = await fetchImpl(u, { cache: "no-store", signal: AbortSignal.timeout(30_000) });
+    if (!res.ok) throw new Error(`slide ${u}: HTTP ${res.status}`);
+    const b = Buffer.from(await res.arrayBuffer());
+    if (!b.subarray(0, 4).equals(PNG_MAGIC)) throw new Error(`slide ${u} is not a PNG`);
+    out.push(b);
+  }
+  return out;
+}

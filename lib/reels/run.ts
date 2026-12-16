@@ -13,6 +13,7 @@
 import type { Db } from "@/lib/db/types";
 import type { ReelBufferLike, ReelChannel, BufferPost } from "./buffer-video";
 import { reelPostInput } from "./buffer-video";
+import { postOutcome } from "@/lib/social/buffer";
 import type { ReelsConfig } from "./config";
 import type { ReelFiles } from "./drive";
 import { channelRows, getRow, insertRow, noneFolder, resolveSql, sha256, slotRows, updateRow, UNRESOLVED, type JournalKey, type JournalRow, type JournalStatus, type ReelsMode } from "./journal";
@@ -25,6 +26,8 @@ const MIN = 60_000;
 export const MIN_SCHEDULE_AHEAD_MS = 5 * MIN;
 /** Check a scheduled reel's outcome this long after its slot. */
 export const PUBLISH_CHECK_AFTER_MS = 15 * MIN;
+/** A reel Buffer still hasn't sent this long after its slot is an ERROR (it didn't go out). */
+export const NOT_SENT_AFTER_MS = 30 * MIN;
 
 export interface ReelsDeps {
   db: Db;
@@ -176,20 +179,45 @@ async function reconcile(d: ReelsDeps, ch: ReelChannel, row: JournalRow): Promis
   return false;
 }
 
-async function publicationCheck(d: ReelsDeps): Promise<void> {
-  const now = d.now();
-  const rows = (await channelRows(d.db, d.cfg.channel.id, "live", ["SCHEDULED"])).filter((r) => r.slotAt && Date.parse(r.slotAt) + PUBLISH_CHECK_AFTER_MS <= now.getTime() && r.bufferPostId);
+/**
+ * Settles live reels whose slot has passed: Buffer sent → PUBLISHED; Buffer error → ERROR with
+ * Buffer's message; still scheduled 30 min after the slot (or still sending after 2 h) → ERROR.
+ * Run by the reels workflow (incl. its post-slot check run) and by every carousel run, so a reel
+ * that didn't go out shows up in the journal, /health and a red run instead of silently.
+ * Returns how many reels ended in ERROR or couldn't be checked.
+ */
+export async function reelsPublicationCheck(
+  db: Db,
+  buffer: Pick<ReelBufferLike, "getPost">,
+  channelId: string,
+  now: Date,
+  report: (...lines: string[]) => void,
+): Promise<{ checked: number; problems: number }> {
+  const rows = (await channelRows(db, channelId, "live", ["SCHEDULED"])).filter((r) => r.slotAt && Date.parse(r.slotAt) + PUBLISH_CHECK_AFTER_MS <= now.getTime() && r.bufferPostId);
+  let problems = 0;
   for (const r of rows) {
     const key = { folder: r.folder, channelId: r.channelId, mode: r.mode };
+    const late = now.getTime() - Date.parse(r.slotAt!);
     try {
-      const p = await d.buffer!.getPost(r.bufferPostId!);
-      if (p.status === "sent") await updateRow(d.db, key, { status: "PUBLISHED", note: "Buffer reports it sent" }, now);
-      else if (p.status === "error") await updateRow(d.db, key, { status: "ERROR", note: "Buffer reports a publishing error" }, now);
-      d.report(`- Earlier reel ${r.folder}: Buffer status ${p.status}`);
+      const o = postOutcome(await buffer.getPost(r.bufferPostId!));
+      if (o.kind === "sent") {
+        await updateRow(db, key, { status: "PUBLISHED", note: `Buffer reports it sent${o.link ? ` (${o.link})` : ""}` }, now);
+        report(`- Reel ${r.folder}: **PUBLISHED**`);
+      } else if (o.kind === "error") {
+        problems++;
+        await updateRow(db, key, { status: "ERROR", note: `Buffer reports a publishing error: ${o.message}`.slice(0, 1000) }, now);
+        report(`- Reel ${r.folder}: **ERROR**, Buffer says: ${o.message}`);
+      } else if ((o.status !== "sending" && late >= NOT_SENT_AFTER_MS) || late >= 2 * 60 * MIN) {
+        problems++;
+        await updateRow(db, key, { status: "ERROR", note: `Buffer had not sent it ${Math.round(late / MIN)} min after its slot (status=${o.status})` }, now);
+        report(`- Reel ${r.folder}: **ERROR**, still ${o.status} ${Math.round(late / MIN)} min after its slot`);
+      } else report(`- Reel ${r.folder}: Buffer status ${o.status}; checked again later`);
     } catch (e) {
-      d.report(`- Earlier reel ${r.folder}: could not check its outcome (${errText(e)})`);
+      problems++;
+      report(`- Reel ${r.folder}: could not check its outcome (${errText(e)})`);
     }
   }
+  return { checked: rows.length, problems };
 }
 
 /** Upload, journal IN_FLIGHT, create, persist. Draft when slotAt is null. */
@@ -376,7 +404,13 @@ export async function runReels(d: ReelsDeps): Promise<ReelsResult> {
         return { failed: true, outcome: "CHECK" };
       }
     }
-    if (d.mode === "live") await publicationCheck(d);
+    if (d.mode === "live") {
+      const pc = await reelsPublicationCheck(d.db, d.buffer, d.cfg.channel.id, d.now(), d.report);
+      if (pc.problems) {
+        const r = await slotRun(d);
+        return { failed: true, outcome: `${r.outcome}; ${pc.problems} earlier reel(s) not published` };
+      }
+    }
   }
   return d.mode === "draft" ? draftRun(d) : slotRun(d);
 }

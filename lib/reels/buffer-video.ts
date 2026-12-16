@@ -8,9 +8,10 @@
  *                  the caller must never repeat the call, only reconcile.
  * Docs: developers.buffer.com (hosting-media, create-draft-post, posts-and-scheduling).
  */
-import { BUFFER_URL, BufferClient } from "@/lib/social/buffer";
+import { BUFFER_URL, BufferClient, POST_FIELDS, toPost, type Asset, type BufferPost, type RawPost } from "@/lib/social/buffer";
 
-export const UPLOAD_URL = "https://uploads.buffer.com/uploads";
+export { UPLOAD_URL } from "@/lib/social/buffer";
+export type { Asset, BufferPost } from "@/lib/social/buffer";
 
 export interface ReelChannel {
   id: string;
@@ -20,21 +21,6 @@ export interface ReelChannel {
   isDisconnected: boolean | null;
   isQueuePaused: boolean | null;
   organizationId: string;
-}
-
-export interface Asset {
-  id: string;
-  status: string;
-  thumbnail: string | null;
-}
-
-export interface BufferPost {
-  id: string;
-  text: string | null;
-  dueAt: string | null;
-  status: string | null;
-  schedulingType: string | null;
-  assetIds: (string | null)[];
 }
 
 export type CreateResult = { kind: "created"; id: string } | { kind: "rejected"; message: string } | { kind: "ambiguous"; message: string };
@@ -58,17 +44,6 @@ export function reelPostInput(p: ReelPostInput): Record<string, unknown> {
   };
   return p.dueAt ? { ...base, mode: "customScheduled", dueAt: p.dueAt.toISOString() } : { ...base, mode: "addToQueue", saveToDraft: true };
 }
-
-const POST_FIELDS = "id text dueAt status schedulingType assets { id }";
-type RawPost = { id: string; text?: string | null; dueAt?: string | null; status?: string | null; schedulingType?: string | null; assets?: { id?: string | null }[] | null };
-const toPost = (p: RawPost): BufferPost => ({
-  id: p.id,
-  text: p.text ?? null,
-  dueAt: p.dueAt ?? null,
-  status: p.status ?? null,
-  schedulingType: p.schedulingType ?? null,
-  assetIds: (p.assets ?? []).map((a) => a?.id ?? null),
-});
 
 export class ReelBuffer {
   readonly client: BufferClient;
@@ -96,52 +71,13 @@ export class ReelBuffer {
   }
 
   /** Single-request tus upload of the video bytes (≤100 MB). */
-  async upload(organizationId: string, bytes: Buffer, filename: string): Promise<Asset> {
-    const meta = [`filename ${Buffer.from(filename).toString("base64")}`, `organizationId ${Buffer.from(organizationId).toString("base64")}`].join(",");
-    const res = await this.fetchImpl(UPLOAD_URL, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${this.opts.apiKey}`,
-        "Tus-Resumable": "1.0.0",
-        "Content-Type": "application/offset+octet-stream",
-        "Upload-Length": String(bytes.length),
-        "Upload-Metadata": meta,
-        "User-Agent": "gitrepos-reels",
-      },
-      body: new Uint8Array(bytes),
-      signal: AbortSignal.timeout(300_000),
-    });
-    const text = await res.text();
-    if (res.status !== 201 && res.status !== 200) throw new Error(`Buffer upload HTTP ${res.status}: ${text.slice(0, 200)}`);
-    let j: { id?: string; status?: string; thumbnail?: string | null };
-    try {
-      j = JSON.parse(text);
-    } catch {
-      throw new Error(`Buffer upload returned non-JSON (HTTP ${res.status})`);
-    }
-    if (!j.id) throw new Error("Buffer upload returned no asset id");
-    return { id: j.id, status: j.status ?? "processing", thumbnail: j.thumbnail ?? null };
+  upload(organizationId: string, bytes: Buffer, filename: string): Promise<Asset> {
+    return this.client.upload(organizationId, bytes, filename);
   }
 
-  /** Polls until the asset is ready (5 s, doubling, capped at 60 s; about 8 minutes in all). */
-  async waitReady(organizationId: string, asset: Asset, maxWaitMs = 480_000): Promise<Asset> {
-    let a = asset;
-    let wait = 5_000;
-    let waited = 0;
-    while (a.status !== "ready") {
-      if (a.status === "failed") throw new Error(`Buffer could not process the video (asset ${a.id} failed)`);
-      if (waited >= maxWaitMs) throw new Error(`Buffer asset ${a.id} still ${a.status} after ${Math.round(waited / 1000)} s`);
-      await this.sleep(wait);
-      waited += wait;
-      wait = Math.min(wait * 2, 60_000);
-      const r = await this.client.gql<{ assets: { edges: { node: { id: string; status: string; thumbnail?: string | null } }[] } }>(
-        "query($input: AssetsInput!) { assets(input: $input) { edges { node { id status thumbnail } } } }",
-        { input: { organizationId, ids: [a.id] } },
-      );
-      const n = r.assets.edges.find((e) => e.node.id === a.id)?.node;
-      if (n) a = { id: n.id, status: n.status, thumbnail: n.thumbnail ?? a.thumbnail };
-    }
-    return a;
+  /** Polls until the asset is ready (about 8 minutes in all). */
+  waitReady(organizationId: string, asset: Asset, maxWaitMs = 480_000): Promise<Asset> {
+    return this.client.waitReady(organizationId, asset, maxWaitMs);
   }
 
   /** One create call, never retried here. */
@@ -176,9 +112,8 @@ export class ReelBuffer {
     return { kind: "ambiguous", message: j.errors?.length ? `GraphQL: ${j.errors.map((e) => e.message).join("; ").slice(0, 300)}` : "reply had no post id" };
   }
 
-  async getPost(id: string): Promise<BufferPost> {
-    const r = await this.client.gql<{ post: RawPost }>(`query($input: PostInput!) { post(input: $input) { ${POST_FIELDS} } }`, { input: { id } });
-    return toPost(r.post);
+  getPost(id: string): Promise<BufferPost> {
+    return this.client.getPost(id);
   }
 
   /** A channel's posts matching the filter (up to 200). */

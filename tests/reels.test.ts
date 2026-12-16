@@ -11,7 +11,7 @@ import { getRow, sha256, slotRows } from "@/lib/reels/journal";
 import { inspectMp4 } from "@/lib/reels/mp4";
 import { clearSecrets, redact, registerSecret } from "@/lib/reels/redact";
 import { captionTitle, HEADERS, LogError, parseLog, selectReel, type LogRow } from "@/lib/reels/rows";
-import { runReels, type ReelsDeps } from "@/lib/reels/run";
+import { reelsPublicationCheck, runReels, type ReelsDeps } from "@/lib/reels/run";
 import { cutoffAt, dueAt, inWindow, lastTickBeforeCutoff, ukDate } from "@/lib/reels/time";
 import { readSheet } from "@/lib/reels/xlsx";
 import { buildLatest, reelLatestId } from "@/lib/site-data/latest";
@@ -482,6 +482,30 @@ describe("live", () => {
     t.setNow("2026-12-16T19:30:00Z");
     await runReels(t.deps);
     expect((await getRow(t.db, key()))!.status).toBe("PUBLISHED");
+  });
+
+  it("records Buffer's publishing error and turns the run red", async () => {
+    const buffer = fakeBuffer();
+    const t = setup({ mode: "live", now: "2026-12-15T19:40:00Z", buffer });
+    await runReels(t.deps);
+    Object.assign(buffer.posts[0], { status: "error", error: "Instagram rejected the video" });
+    t.setNow("2026-12-15T21:15:00Z"); // the Worker's post-slot check run (outside the window)
+    const r = await runReels(t.deps);
+    expect(r.failed).toBe(true);
+    expect(r.outcome).toMatch(/1 earlier reel\(s\) not published/);
+    expect(await getRow(t.db, key())).toMatchObject({ status: "ERROR", note: "Buffer reports a publishing error: Instagram rejected the video" });
+  });
+
+  it("marks a reel ERROR when Buffer still hasn't sent it 30 min after its slot", async () => {
+    const buffer = fakeBuffer();
+    const t = setup({ mode: "live", now: "2026-12-15T19:40:00Z", buffer });
+    await runReels(t.deps);
+    const lines: string[] = [];
+    // 20 min after: still scheduled is not yet a failure.
+    expect(await reelsPublicationCheck(t.db, buffer, CFG.channel.id, new Date("2026-12-15T21:02:00Z"), (...l) => lines.push(...l))).toEqual({ checked: 1, problems: 0 });
+    expect((await getRow(t.db, key()))!.status).toBe("SCHEDULED");
+    expect(await reelsPublicationCheck(t.db, buffer, CFG.channel.id, new Date("2026-12-15T21:12:00Z"), (...l) => lines.push(...l))).toEqual({ checked: 1, problems: 1 });
+    expect(await getRow(t.db, key())).toMatchObject({ status: "ERROR", note: "Buffer had not sent it 30 min after its slot (status=scheduled)" });
   });
 });
 

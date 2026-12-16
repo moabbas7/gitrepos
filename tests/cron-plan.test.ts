@@ -1,6 +1,22 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { gate, plan, slotStart, SOCIAL_POSTS, socialDispatchTimes, toRunInfo, type RunInfo, type Workflow } from "../cron/src/plan";
+import {
+  bufferSchemaProblems,
+  gate,
+  newAlerts,
+  plan,
+  reelsAlerts,
+  reelsCheckDecision,
+  slotStart,
+  SOCIAL_POSTS,
+  socialDispatchTimes,
+  socialHealth,
+  socialSlots,
+  toRunInfo,
+  type ReelRow,
+  type RunInfo,
+  type Workflow,
+} from "../cron/src/plan";
 
 const at = (iso: string) => new Date(iso);
 let nextId = 1;
@@ -113,19 +129,20 @@ describe("social.yml (carousels)", () => {
     expect(SOCIAL_POSTS.weekly.weekday).toBe(5);
   });
 
-  it("slots 3 h and 1.5 h before each post, in UK time (GMT and BST)", () => {
+  it("slots 3 h and 1.5 h before each post and a check run 30 min after, in UK time (GMT and BST)", () => {
     const day = (iso: string) => socialDispatchTimes(at(iso)).map((d) => d.toISOString()).filter((t) => t.startsWith(iso.slice(0, 10)));
     // Monday 14 Dec 2026, GMT: 06:21 UK only
-    expect(day("2026-12-14T12:00:00Z")).toEqual(["2026-12-14T03:21:00.000Z", "2026-12-14T04:51:00.000Z"]);
+    expect(day("2026-12-14T12:00:00Z")).toEqual(["2026-12-14T03:21:00.000Z", "2026-12-14T04:51:00.000Z", "2026-12-14T06:51:00.000Z"]);
     // Friday 18 Dec adds the 10:41 recap
     expect(day("2026-12-18T12:00:00Z")).toContain("2026-12-18T07:41:00.000Z");
     expect(day("2026-12-18T12:00:00Z")).toContain("2026-12-18T09:11:00.000Z");
     // Tuesday 14 Jul 2026, BST: one hour earlier in UTC
-    expect(day("2026-07-14T12:00:00Z")).toEqual(["2026-07-14T02:21:00.000Z", "2026-07-14T03:51:00.000Z"]);
+    expect(day("2026-07-14T12:00:00Z")).toEqual(["2026-07-14T02:21:00.000Z", "2026-07-14T03:51:00.000Z", "2026-07-14T05:51:00.000Z"]);
+    expect(day("2026-12-18T12:00:00Z")).toContain("2026-12-18T11:11:00.000Z"); // Friday recap check run
     expect(slotStart("social.yml", at("2026-12-14T04:00:00Z")).toISOString()).toBe("2026-12-14T03:21:00.000Z");
-    expect(slotStart("social.yml", at("2026-12-14T02:00:00Z")).toISOString()).toBe("2026-12-13T04:51:00.000Z");
-    // No evening slot any more: nothing between the morning and the next day.
-    expect(slotStart("social.yml", at("2026-12-14T20:00:00Z")).toISOString()).toBe("2026-12-14T04:51:00.000Z");
+    expect(slotStart("social.yml", at("2026-12-14T02:00:00Z")).toISOString()).toBe("2026-12-13T06:51:00.000Z");
+    // No evening slot any more: after the 06:51 check run, nothing until the next day.
+    expect(slotStart("social.yml", at("2026-12-14T20:00:00Z")).toISOString()).toBe("2026-12-14T06:51:00.000Z");
   });
 
   it("is dispatched last, and not held back by the data-branch queue", () => {
@@ -162,4 +179,99 @@ it("maps GitHub run objects", () => {
   expect(
     toRunInfo({ id: 5, path: ".github/workflows/hourly.yml", status: "queued", conclusion: null, created_at: "t", event: "schedule", display_title: "x" }),
   ).toEqual({ id: 5, workflow: "hourly.yml", status: "queued", conclusion: null, createdAt: "t", event: "schedule", title: "x" });
+});
+
+// ---------------------------------------------------------------------------
+// Alerts (/health): missed posts must not be silent
+// ---------------------------------------------------------------------------
+
+describe("carousel alerts", () => {
+  const row = (id: string, status: string, error: string | null = null) => ({ id, slot_at: "", status, error });
+
+  it("names slots with the social_posts ids", () => {
+    expect(socialSlots(at("2026-12-18T12:00:00Z"), 0, 0).map((s) => [s.id, s.at.toISOString()])).toEqual([
+      ["daily-2026-12-18-0621", "2026-12-18T06:21:00.000Z"],
+      ["weekly-2026-12-18", "2026-12-18T10:41:00.000Z"],
+    ]);
+  });
+
+  it("is quiet when every slot was confirmed sent (or skipped on purpose)", () => {
+    const h = socialHealth(at("2026-12-16T09:00:00Z"), [
+      row("daily-2026-12-14-0621", "published"),
+      row("daily-2026-12-15-0621", "skipped", "skip-post: holiday"),
+      { ...row("daily-2026-12-16-0621", "published"), meta: JSON.stringify({ links: { ig: "https://instagram.com/p/x" } }) },
+    ]);
+    expect(h.ok).toBe(true);
+    expect(h.slots.at(-2)).toMatchObject({ id: "daily-2026-12-16-0621", status: "published", links: ["https://instagram.com/p/x"] });
+    expect(h.slots.at(-1)).toMatchObject({ id: "daily-2026-12-17-0621", status: "upcoming" });
+  });
+
+  it("flags this week's failure: missed with Buffer's reason, an unconfirmed push, a slot never generated", () => {
+    const h = socialHealth(at("2026-12-18T12:00:00Z"), [
+      row("daily-2026-12-17-0621", "missed", 'Buffer schema changed: ImageAssetInput has no "url"'),
+      row("daily-2026-12-18-0621", "pushed"),
+    ]);
+    expect(h.ok).toBe(false);
+    expect(h.alerts.map((a) => a.message)).toEqual([
+      'carousel daily-2026-12-17-0621 (2026-12-17T06:21Z): missed: Buffer schema changed: ImageAssetInput has no "url"',
+      "carousel daily-2026-12-18-0621 (2026-12-18T06:21Z): pushed but not confirmed sent by Buffer",
+      "carousel weekly-2026-12-18 (2026-12-18T10:41Z): no post was generated (did social.yml run?)",
+    ]);
+    // Older than 48 h: no longer an alert.
+    expect(socialHealth(at("2026-12-21T07:30:00Z"), [row("daily-2026-12-20-0621", "published"), row("daily-2026-12-21-0621", "published")]).ok).toBe(true);
+  });
+
+  it("waits an hour after the slot before alerting, then logs each alert once", () => {
+    const rows = [row("daily-2026-12-15-0621", "published")];
+    expect(socialHealth(at("2026-12-16T07:20:00Z"), [...rows, row("daily-2026-12-16-0621", "pushed")]).ok).toBe(true);
+    const h = socialHealth(at("2026-12-16T07:30:00Z"), [...rows, row("daily-2026-12-16-0621", "pushed")]);
+    expect(h.ok).toBe(false);
+    expect(newAlerts(at("2026-12-16T07:30:00Z"), h.alerts)).toHaveLength(1);
+    expect(newAlerts(at("2026-12-16T07:40:00Z"), h.alerts)).toHaveLength(0);
+  });
+});
+
+describe("reel alerts", () => {
+  const reel = (over: Partial<ReelRow>): ReelRow => ({ folder: "gitrepos_insta_001", date_uk: "2026-12-15", slot: "evening", slot_at: "2026-12-15T20:42:00.000Z", status: "PUBLISHED", note: null, ...over });
+
+  it("is quiet for a published reel, flags errors and unconfirmed or missing reels", () => {
+    const now = at("2026-12-15T22:00:00Z");
+    expect(reelsAlerts(now, [reel({})], true)).toEqual([]);
+    expect(reelsAlerts(now, [reel({})], false)).toEqual([]);
+    expect(reelsAlerts(now, [reel({ status: "ERROR", note: "Buffer reports a publishing error: token expired" })], true)[0].message).toMatch(/ERROR: Buffer reports a publishing error: token expired/);
+    expect(reelsAlerts(now, [reel({ status: "SCHEDULED" })], true)[0].message).toMatch(/not confirmed sent by Buffer 78 min/);
+    expect(reelsAlerts(at("2026-12-15T21:30:00Z"), [reel({ status: "SCHEDULED" })], true)).toEqual([]);
+    expect(reelsAlerts(now, [], true).map((a) => a.message)).toEqual(["reel 2026-12-15 evening: nothing recorded by the 20:25 UK cutoff (did reels.yml run?)"]);
+    // Before today's cutoff, yesterday's slot is the one that must exist.
+    expect(reelsAlerts(at("2026-12-16T09:00:00Z"), [reel({})], true)).toEqual([]);
+  });
+
+  it("dispatches reels.yml once, 30 min after a scheduled reel's publish time", () => {
+    const r = (createdAt: string): RunInfo => ({ id: 7, workflow: "reels.yml", status: "completed", conclusion: "success", createdAt, event: "workflow_dispatch" });
+    expect(reelsCheckDecision(at("2026-12-15T21:10:00Z"), [], true).dispatch).toBe(false);
+    expect(reelsCheckDecision(at("2026-12-15T21:20:00Z"), [], true).dispatch).toBe(true);
+    expect(reelsCheckDecision(at("2026-12-15T21:20:00Z"), [], false).dispatch).toBe(false);
+    expect(reelsCheckDecision(at("2026-12-15T21:30:00Z"), [r("2026-12-15T21:20:05Z")], true).dispatch).toBe(false);
+    expect(reelsCheckDecision(at("2026-12-15T21:30:00Z"), [r("2026-12-15T20:20:05Z")], true).dispatch).toBe(true);
+    expect(reelsCheckDecision(at("2026-12-15T21:50:00Z"), [], true).dispatch).toBe(false);
+  });
+});
+
+describe("Buffer schema check", () => {
+  const fields = (...n: string[]) => ({ inputFields: n.map((name) => ({ name, defaultValue: null, type: { kind: "SCALAR" } })) });
+  const today = {
+    CreatePostInput: fields("text", "channelId", "mode", "dueAt", "assets", "schedulingType", "metadata", "needsApproval", "saveToDraft"),
+    ImageAssetInput: fields("id", "metadata"),
+    VideoAssetInput: fields("id"),
+    SchedulingType: { enumValues: [{ name: "automatic" }, { name: "notification" }] },
+  };
+
+  it("passes today's schema and catches the change that broke carousels", () => {
+    expect(bufferSchemaProblems(today)).toEqual([]);
+    expect(bufferSchemaProblems({ ...today, ImageAssetInput: fields("url", "metadata") })).toEqual(['ImageAssetInput has no "id" (carousel images)']);
+    const required = structuredClone(today);
+    required.CreatePostInput.inputFields.push({ name: "organizationId", defaultValue: null, type: { kind: "NON_NULL" } });
+    expect(bufferSchemaProblems(required)).toEqual(['CreatePostInput now requires "organizationId"']);
+    expect(bufferSchemaProblems(null)).toHaveLength(9);
+  });
 });

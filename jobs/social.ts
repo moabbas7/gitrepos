@@ -3,6 +3,8 @@
  * which the gitrepos-cron Worker dispatches about 3 h and 1.5 h before each post slot.
  *
  *   npx tsx jobs/social.ts run [--dry-run]     generate due posts, push them to Buffer, re-check queued ones
+ *   npx tsx jobs/social.ts draft [--keep]      draft test: upload the newest post's slides as a Buffer draft,
+ *                                              read it back, delete it (unless --keep); nothing stored
  *   npx tsx jobs/social.ts skip <post-id> --reason "…"   remove a post from Buffer and our queue
  *
  * Each phase writes its own job_runs row (social:generate, social:push, social:skip) with what it
@@ -13,8 +15,14 @@
  *   slide copy → render → publish slides on the `social` branch → store as `generated`.
  * Push (generated posts within the window, at least 10 min ahead):
  *   re-check every repo against the blocklist, spam guard and content filter → check the slide URLs
- *   serve PNGs → createPost on every configured Buffer channel (rolled back on any error) → `pushed`.
- *   Pushed posts are re-checked on every run and deleted from Buffer if a repo turned hidden.
+ *   serve PNGs → upload them to Buffer → createPost on every configured Buffer channel → read each
+ *   post back (scheduled, automatic, at the slot, every slide) → `pushed`. Any error or mismatch
+ *   deletes what was created. Pushed posts are re-checked on every run and deleted from Buffer if
+ *   a repo turned hidden.
+ * After the slot (the Worker dispatches a check run 30 min after each post): read each pushed post
+ *   from Buffer. Sent → `published` (with its Instagram link); Buffer error, or not sent 30 min
+ *   after its slot → `missed` with the reason. Live reels get the same check (reels_journal).
+ * Exit code 1 whenever a slot failed, was missed, or couldn't be checked, so the run turns red.
  */
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
@@ -23,7 +31,10 @@ import { gunzipSync } from "node:zlib";
 import type { Db } from "@/lib/db/types";
 import { priceLabel } from "@/lib/promote/currency";
 import { SITE_URL } from "@/lib/site";
-import { BufferClient, pushToChannels, type Channel } from "@/lib/social/buffer";
+import { readFileSync } from "node:fs";
+import { parseReelsConfig } from "@/lib/reels/config";
+import { reelsPublicationCheck } from "@/lib/reels/run";
+import { BufferClient, postOutcome, pushToChannels, type Channel } from "@/lib/social/buffer";
 import { allowedTags, buildCaption, pickHashtags, validateCaption, validateSlideCopy } from "@/lib/social/caption";
 import { CONTENT_FILTER, SOCIAL } from "@/lib/social/config";
 import { generateCopy, moneyAngleAllowed, plainHeadline, templateCopy } from "@/lib/social/copy";
@@ -37,7 +48,7 @@ import { loadMeta, loadStars, META_FILE, STARS_FILE } from "./lib/files";
 import { GitHub } from "./lib/github";
 import { main, runJob, type JobContext } from "./lib/job-run";
 import { requestDeployOnlyRebuild } from "./lib/rebuild";
-import { addPostImages, checkoutSocialBranch, publishSocialBranch, waitForUrls } from "./lib/social-branch";
+import { addPostImages, checkoutSocialBranch, downloadSlides, publishSocialBranch, waitForUrls } from "./lib/social-branch";
 import { dailyCandidates, spamScores, toCandidate, visibleRows, weeklyCandidates } from "./lib/social-data";
 import type { MetaCache } from "./lib/types";
 import type { StarHistory } from "./lib/star-history";
@@ -51,6 +62,12 @@ export const LEAD_MS = 195 * MIN;
 export const MIN_GENERATE_AHEAD_MS = 20 * MIN;
 /** Don't push (or keep re-checking) a post this close to its slot. */
 export const MIN_PUSH_AHEAD_MS = 10 * MIN;
+/** Read a pushed post's outcome from Buffer this long after its slot. */
+export const OUTCOME_CHECK_AFTER_MS = 15 * MIN;
+/** Still scheduled in Buffer this long after its slot: it didn't go out (missed). */
+export const NOT_SENT_AFTER_MS = 30 * MIN;
+/** Still "sending" this long after its slot: give up on it (missed). */
+export const SENDING_GIVE_UP_MS = 120 * MIN;
 
 const env = {
   bufferKey: process.env.BUFFER_API_KEY || "",
@@ -292,9 +309,10 @@ async function push(ctx: JobContext, data: Data, now: Date, opts: { dryRun: bool
       const t = ahead(p);
       // Past or too close: settle the final status.
       if (t <= MIN_PUSH_AHEAD_MS) {
-        if (p.status === "pushed" && t <= 0) {
-          await updatePost(db, p.id, { status: "published" }, { expect: ["pushed"] });
-          actions.push({ post: p.id, action: "published (handed to Buffer)" });
+        if (p.status === "pushed" && t <= -OUTCOME_CHECK_AFTER_MS) {
+          const a = await settleOutcome(db, client, p, now);
+          actions.push(a);
+          if (a.problem) ctx.setStatus("partial");
         } else if ((p.status === "generated" || p.status === "failed") && t <= 0) {
           await updatePost(db, p.id, { status: "missed", error: p.error ?? "not pushed before its slot" }, { expect: ["generated", "failed"] });
           actions.push({ post: p.id, action: "missed", error: p.error });
@@ -328,9 +346,10 @@ async function push(ctx: JobContext, data: Data, now: Date, opts: { dryRun: bool
         const bufferIds = await pushToChannels(client, channels, {
           text: p.caption ?? "",
           dueAt: new Date(p.slotAt),
-          imageUrls: p.slideUrls,
+          images: await downloadSlides(p.slideUrls),
           title: String(p.meta.title ?? ""),
           altTexts: (p.meta.altTexts as string[] | undefined) ?? [],
+          name: p.id,
         });
         const ok = await updatePost(db, p.id, { status: "pushed", bufferIds, error: null }, { expect: ["generated", "failed"] });
         if (!ok) {
@@ -346,6 +365,19 @@ async function push(ctx: JobContext, data: Data, now: Date, opts: { dryRun: bool
       }
     }
   }
+  // Live reels share the channel: settle any whose slot has passed (also done by reels runs).
+  if (client && !opts.dryRun) {
+    try {
+      const reels = parseReelsConfig(JSON.parse(readFileSync("config/reels.json", "utf8")));
+      const lines: string[] = [];
+      const r = await reelsPublicationCheck(db, client, reels.channel.id, now, (...l) => lines.push(...l));
+      for (const l of lines) actions.push({ post: "reel", action: l.replace(/^- /, "") });
+      if (r.problems) ctx.setStatus("partial");
+    } catch (e) {
+      actions.push({ post: "reel", action: "reels check failed", error: (e as Error).message.slice(0, 300) });
+      ctx.setStatus("partial");
+    }
+  }
   ctx.meta.actions = actions;
   ctx.meta.bufferRequests = client?.requests ?? 0;
   if (!actions.length) ctx.setStatus("skipped");
@@ -356,6 +388,74 @@ async function push(ctx: JobContext, data: Data, now: Date, opts: { dryRun: bool
       ...actions.map((a) => `- \`${a.post ?? "-"}\` ${a.action}${a.reason ? `: ${a.reason}` : ""}${a.error ? `: ${a.error}` : ""}`),
     ].join("\n"),
   );
+}
+
+/**
+ * A pushed post whose slot has passed: what Buffer did with it. Every channel sent → `published`;
+ * any Buffer error, or not sent in time → `missed` with the reason; otherwise left `pushed`.
+ */
+export async function settleOutcome(db: Db, client: BufferClient | null, p: PostRow, now: Date): Promise<Record<string, unknown> & { problem: boolean }> {
+  const late = now.getTime() - Date.parse(p.slotAt);
+  if (!client) return { post: p.id, action: "outcome not checked", reason: "BUFFER_API_KEY is not set", problem: true };
+  const links: Record<string, string | null> = {};
+  try {
+    for (const [ch, id] of Object.entries(p.bufferIds)) {
+      const o = postOutcome(await client.getPost(id));
+      if (o.kind === "sent") {
+        links[ch] = o.link;
+        continue;
+      }
+      let why: string | null;
+      if (o.kind === "error") why = `Buffer reports a publishing error: ${o.message}`;
+      else if ((o.status !== "sending" && late >= NOT_SENT_AFTER_MS) || late >= SENDING_GIVE_UP_MS) why = `Buffer had not sent it ${Math.round(late / MIN)} min after its slot (status=${o.status})`;
+      else return { post: p.id, action: "waiting for Buffer", reason: `status ${o.status}`, problem: false };
+      await updatePost(db, p.id, { status: "missed", error: `${why} (Buffer post ${id})` }, { expect: ["pushed"], now });
+      return { post: p.id, action: "missed", error: why, problem: true };
+    }
+  } catch (e) {
+    return { post: p.id, action: "outcome check failed (retried next run)", error: (e as Error).message.slice(0, 300), problem: true };
+  }
+  await updatePost(db, p.id, { status: "published", error: null, meta: { ...p.meta, links } }, { expect: ["pushed"], now });
+  return { post: p.id, action: "published (Buffer sent it)", reason: Object.values(links).filter(Boolean).join(", "), problem: false };
+}
+
+/**
+ * Draft test (Actions → social → mode "draft"): the newest stored post's slides are uploaded and
+ * created as a Buffer draft on every configured channel, read back (draft, automatic publishing,
+ * every slide attached), then deleted unless `keep`. Writes nothing to social_posts.
+ */
+export async function draftTest(
+  db: Db,
+  client: BufferClient,
+  channels: readonly Pick<Channel, "id" | "service">[],
+  opts: { keep: boolean; fetchImpl?: typeof fetch },
+): Promise<{ ok: boolean; lines: string[] }> {
+  const lines: string[] = [];
+  const row = await db.first<{ id: string }>("SELECT id FROM social_posts WHERE slide_urls != '[]' ORDER BY slot_at DESC LIMIT 1");
+  const p = row ? await getPost(db, row.id) : null;
+  if (!p) return { ok: false, lines: ["No stored post has slide images yet: nothing to test with."] };
+  lines.push(`Testing with **${p.id}** (${p.slideUrls.length} slides, status ${p.status}).`);
+  try {
+    const ids = await pushToChannels(client, channels, {
+      text: p.caption ?? "",
+      dueAt: null,
+      images: await downloadSlides(p.slideUrls, opts.fetchImpl),
+      title: String(p.meta.title ?? ""),
+      altTexts: (p.meta.altTexts as string[] | undefined) ?? [],
+      name: `draft-${p.id}`,
+    });
+    for (const [ch, id] of Object.entries(ids)) lines.push(`- Channel ${ch}: draft ${id} verified (status draft, automatic publishing, ${p.slideUrls.length} images).`);
+    if (opts.keep) lines.push("", "Kept in Buffer (keep_draft): delete the draft there when you've looked at it.");
+    else {
+      for (const id of Object.values(ids)) await client.deletePost(id);
+      lines.push("", "Draft deleted again.");
+    }
+    lines.push("", "**PASS:** carousels can be pushed to Buffer.");
+    return { ok: true, lines };
+  } catch (e) {
+    lines.push("", `**FAIL:** ${(e as Error).message}`, "", "Anything created was deleted again.");
+    return { ok: false, lines };
+  }
 }
 
 /** Dry run: list the Buffer channels and build (not send) each due post's payload. */
@@ -399,7 +499,7 @@ async function dryRun(client: BufferClient | null, posts: PostRow[], actions: Re
           channel: ch,
           text: p.caption ?? "",
           dueAt: new Date(p.slotAt),
-          imageUrls: p.slideUrls,
+          assetIds: p.slideUrls.map((_, i) => `asset-${i + 1}`), // uploaded at push time
           title: String(p.meta.title ?? ""),
           altTexts: (p.meta.altTexts as string[] | undefined) ?? [],
         });
@@ -446,7 +546,19 @@ async function cli() {
     const data = loadData();
     const g = await runJob("social:generate", (ctx) => generate(ctx, data, clock(), { dryRun }));
     const p = await runJob("social:push", (ctx) => push(ctx, data, clock(), { dryRun }));
-    process.exitCode = g.status === "failed" || p.status === "failed" ? 1 : 0;
+    // partial = a slot failed, was missed or couldn't be checked: red run (GitHub emails).
+    process.exitCode = [g.status, p.status].some((x) => x === "failed" || x === "partial") ? 1 : 0;
+    return;
+  }
+  if (cmd === "draft") {
+    const keep = rest.includes("--keep") || process.env.SOCIAL_KEEP_DRAFT === "1";
+    await main("social:draft", async (ctx) => {
+      if (!env.bufferKey) throw new Error("BUFFER_API_KEY is not set");
+      const r = await draftTest(ctx.jobDb.ops, new BufferClient({ apiKey: env.bufferKey }), SOCIAL.channels, { keep });
+      summary(["### Carousels: Buffer draft test", "", ...r.lines].join("\n"));
+      ctx.meta.draftTest = r.ok ? "pass" : "fail";
+      if (!r.ok) throw new Error("draft test failed (see summary)");
+    });
     return;
   }
   if (cmd === "skip") {
@@ -465,7 +577,7 @@ async function cli() {
     });
     return;
   }
-  console.error('usage: jobs/social.ts run [--dry-run] | skip <post-id> --reason "…"');
+  console.error('usage: jobs/social.ts run [--dry-run] | draft [--keep] | skip <post-id> --reason "…"');
   process.exit(2);
 }
 

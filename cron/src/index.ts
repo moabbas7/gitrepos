@@ -11,11 +11,34 @@
  *  - Logs every decision to Workers Logs, and dispatches/errors/stale alerts to D1 dispatch_log.
  *  - Reels: every tick in the 19:30–20:25 UK pickup window, dispatches reels.yml (own concurrency
  *    group, alongside the above) until today's slot is settled in D1 reels_journal.
- *  - GET /health: token status, site data age, reels status, recent dispatch log (JSON).
+ *  - 30 min after a live reel's publish time, dispatches reels.yml once more to read it back.
+ *  - Alerts: carousels and reels not confirmed sent an hour after their slot, and Buffer schema
+ *    changes (checked hourly, no key needed). Each new alert gets one dispatch_log `error` row.
+ *  - GET /health: `alerts` first, then token status, site data age, carousel slots, reels status,
+ *    recent dispatch log (JSON).
  * Secret: GITHUB_DISPATCH_TOKEN (fine-grained PAT: moabbas7/gitrepos only, Actions read+write).
  */
 import reelsConfig from "../../config/reels.json";
-import { plan, readSiteStatus, REELS, reelsDecision, toRunInfo, ukClock, WORKFLOWS, type RunInfo, type SiteStatusResult } from "./plan.ts";
+import {
+  BUFFER_SCHEMA_QUERY,
+  bufferSchemaProblems,
+  newAlerts,
+  plan,
+  readSiteStatus,
+  REELS,
+  reelsAlerts,
+  reelsCheckDecision,
+  reelsDecision,
+  socialHealth,
+  toRunInfo,
+  ukClock,
+  WORKFLOWS,
+  type Alert,
+  type ReelRow,
+  type RunInfo,
+  type SiteStatusResult,
+  type SocialPostRow,
+} from "./plan.ts";
 
 export interface Env {
   DB: D1Database;
@@ -91,6 +114,62 @@ export async function tick(env: Env, now: Date): Promise<void> {
     await dispatch(env, now, wf, p.decisions.find((d) => d.workflow === wf)?.reason ?? "");
   }
   await reelsTick(env, now, runs);
+  await alertTick(env, now, firstTickOfHour);
+}
+
+/** Buffer's public schema: problems with the fields our payloads use ([] when fine). */
+async function bufferSchema(): Promise<{ problems: string[]; error: string | null }> {
+  try {
+    const res = await fetch("https://api.buffer.com", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "User-Agent": UA },
+      body: JSON.stringify({ query: BUFFER_SCHEMA_QUERY }),
+    });
+    if (!res.ok) return { problems: [], error: `Buffer schema: HTTP ${res.status}` };
+    const j = (await res.json()) as { data?: Parameters<typeof bufferSchemaProblems>[0] };
+    return { problems: bufferSchemaProblems(j.data), error: null };
+  } catch (e) {
+    return { problems: [], error: `Buffer schema: ${String((e as Error)?.message ?? e)}` };
+  }
+}
+
+async function socialRows(env: Env, now: Date): Promise<SocialPostRow[]> {
+  const from = new Date(now.getTime() - 4 * 86_400_000).toISOString();
+  return (await env.DB.prepare("SELECT id, slot_at, status, error, meta FROM social_posts WHERE slot_at >= ? ORDER BY slot_at").bind(from).all<SocialPostRow>()).results;
+}
+
+async function reelRows(env: Env, now: Date): Promise<ReelRow[]> {
+  const from = new Date(now.getTime() - 4 * 86_400_000).toISOString().slice(0, 10);
+  return (await env.DB.prepare("SELECT folder, date_uk, slot, slot_at, status, note FROM reels_journal WHERE mode = 'live' AND date_uk >= ?").bind(from).all<ReelRow>()).results;
+}
+
+/** Carousel + reel alerts from D1 (an unreadable table is itself an alert). */
+async function postAlerts(env: Env, now: Date) {
+  let social: ReturnType<typeof socialHealth> | null = null;
+  const alerts: Alert[] = [];
+  try {
+    social = socialHealth(now, await socialRows(env, now));
+    alerts.push(...social.alerts);
+  } catch (e) {
+    alerts.push({ kind: "social", message: `social_posts unreadable: ${String(e).slice(0, 160)}`, since: null });
+  }
+  try {
+    alerts.push(...reelsAlerts(now, await reelRows(env, now), REELS_MODE === "live"));
+  } catch (e) {
+    alerts.push({ kind: "reels", message: `reels_journal unreadable: ${String(e).slice(0, 160)}`, since: null });
+  }
+  return { social, alerts };
+}
+
+/** One dispatch_log row per alert as it becomes due, and an hourly Buffer schema check. */
+async function alertTick(env: Env, now: Date, firstTickOfHour: boolean) {
+  const { alerts } = await postAlerts(env, now);
+  for (const a of newAlerts(now, alerts)) await logRow(env, now, a.kind === "social" ? "social.yml" : REELS.workflow, "error", `ALERT ${a.message}`);
+  if (firstTickOfHour) {
+    const b = await bufferSchema();
+    if (b.problems.length) await logRow(env, now, "buffer", "error", `ALERT Buffer API changed: ${b.problems.join("; ")}`);
+    else if (b.error) console.error(b.error);
+  }
 }
 
 async function dispatch(env: Env, now: Date, wf: string, reason: string) {
@@ -105,25 +184,27 @@ const REELS_MODE = reelsConfig.mode as "dry-run" | "draft" | "live";
  * Whether the current reels mode has nothing left to do: today's slot has a journal row (live,
  * dry-run), or the one draft exists (draft). Throws if D1 can't be read.
  */
-async function reelsSettled(env: Env, now: Date): Promise<boolean> {
+async function reelsSettled(env: Env, now: Date): Promise<{ settled: boolean; scheduled: boolean }> {
   const row =
     REELS_MODE === "draft"
-      ? await env.DB.prepare("SELECT 1 AS x FROM reels_journal WHERE mode = 'draft' AND channel_id = ? LIMIT 1").bind(reelsConfig.channel.id).first()
-      : await env.DB.prepare("SELECT 1 AS x FROM reels_journal WHERE date_uk = ? AND slot = ? AND mode = ? LIMIT 1").bind(ukClock(now).date, REELS.slot, REELS_MODE).first();
-  return !!row;
+      ? await env.DB.prepare("SELECT status FROM reels_journal WHERE mode = 'draft' AND channel_id = ? LIMIT 1").bind(reelsConfig.channel.id).first<{ status: string }>()
+      : await env.DB.prepare("SELECT status FROM reels_journal WHERE date_uk = ? AND slot = ? AND mode = ? LIMIT 1").bind(ukClock(now).date, REELS.slot, REELS_MODE).first<{ status: string }>();
+  return { settled: !!row, scheduled: REELS_MODE === "live" && row?.status === "SCHEDULED" };
 }
 
 async function reelsTick(env: Env, now: Date, runs: readonly RunInfo[]) {
-  let settled = false;
+  let st = { settled: false, scheduled: false };
   try {
-    settled = await reelsSettled(env, now);
+    st = await reelsSettled(env, now);
   } catch (e) {
     // Journal unreadable (e.g. migration not applied): dispatch anyway; the job's pre-flight says why.
     console.error(`reels_journal unavailable: ${String(e)}`);
   }
-  const d = reelsDecision(now, runs, settled);
-  console.log(JSON.stringify({ workflow: REELS.workflow, action: d.dispatch ? "dispatch" : "idle", reason: d.reason }));
+  const d = reelsDecision(now, runs, st.settled);
+  const c = reelsCheckDecision(now, runs, st.scheduled);
+  console.log(JSON.stringify({ workflow: REELS.workflow, action: d.dispatch || c.dispatch ? "dispatch" : "idle", reason: d.dispatch ? d.reason : c.reason }));
   if (d.dispatch) await dispatch(env, now, REELS.workflow, `${d.reason} (mode ${REELS_MODE})`);
+  else if (c.dispatch) await dispatch(env, now, REELS.workflow, c.reason);
 }
 
 interface ReelsJournalRow {
@@ -163,7 +244,12 @@ async function health(env: Env): Promise<Response> {
     const r = await gh(env, "/actions/workflows?per_page=1");
     token = r.ok ? "ok" : r.status === 401 ? "invalid" : `HTTP ${r.status}`;
   }
-  const [status, reels] = await Promise.all([siteStatus(env, now), reelsHealth(env, now)]);
+  const [status, reels, posts, buffer] = await Promise.all([siteStatus(env, now), reelsHealth(env, now), postAlerts(env, now), bufferSchema()]);
+  const alerts = [
+    ...posts.alerts.map((a) => a.message),
+    ...buffer.problems.map((p) => `Buffer API changed: ${p}`),
+    ...(token === "ok" ? [] : [`GitHub dispatch token: ${token}`]),
+  ];
   let log: { ts: string; workflow: string; action: string; detail: string | null }[] = [];
   let logError: string | null = null;
   try {
@@ -174,6 +260,8 @@ async function health(env: Env): Promise<Response> {
   // "token: ok" only proves the token authenticates; the last dispatch shows it may dispatch.
   const lastDispatch = log.find((r) => r.action === "dispatched" || (r.action === "error" && r.workflow !== "-")) ?? null;
   const body = {
+    ok: alerts.length === 0,
+    alerts,
     now: now.toISOString(),
     token,
     repo: env.REPO,
@@ -185,7 +273,9 @@ async function health(env: Env): Promise<Response> {
       dataAgeMinutes: status.ageMs === null ? null : Math.round(status.ageMs / 60_000),
       error: status.error,
     },
+    social: posts.social ?? "social_posts unavailable",
     reels,
+    buffer: { schema: buffer.error ?? (buffer.problems.length ? "changed" : "ok") },
     recent: logError ?? log,
   };
   return new Response(JSON.stringify(body, null, 2), { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });

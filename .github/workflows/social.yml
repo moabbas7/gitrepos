@@ -7,8 +7,17 @@ name: social (Instagram carousels via Buffer)
 # Post times, repo counts and channels: config/social.json.
 # Content rules: brand/content-guide.md. Skip a post: the skip-post workflow.
 #
-# Dry run (Actions -> social -> Run workflow, dry_run = true): lists your Buffer channels and the
-# live Buffer schema, renders the next due post without storing or pushing anything.
+# The Worker also dispatches it 30 min after each post: that run reads the post back from Buffer and
+# records `published` (sent) or `missed` (Buffer error / not sent), and the same for live reels.
+# A failed, missed or unconfirmed slot makes the run fail (red), and /health lists it under alerts.
+#
+# Manual runs (Actions -> social -> Run workflow -> mode):
+#   live     the normal run (default; Worker and cron runs send no inputs and run live)
+#   dry-run  lists your Buffer channels and the live Buffer schema, renders the next due post
+#            without storing or pushing anything
+#   draft    Buffer draft test: uploads the newest stored post's slides, creates a draft on every
+#            channel, reads it back, deletes it (tick keep_draft to leave it in Buffer). Stores
+#            nothing and never schedules anything.
 on:
   schedule:
     # Backup only: the gitrepos-cron Worker dispatches this 3 h and 1.5 h before each post (UK
@@ -18,8 +27,13 @@ on:
     - cron: "6 7,8 * * 5"
   workflow_dispatch:
     inputs:
-      dry_run:
-        description: "Dry run: list Buffer channels, build payloads, create nothing"
+      mode:
+        description: "live = normal run; dry-run = list channels, build payloads, create nothing; draft = Buffer draft test"
+        type: choice
+        options: [live, dry-run, draft]
+        default: live
+      keep_draft:
+        description: "draft mode only: leave the test draft in Buffer instead of deleting it"
         type: boolean
         default: false
 
@@ -39,7 +53,8 @@ env:
   D1_DAILY_WRITE_BUDGET: ${{ vars.D1_DAILY_WRITE_BUDGET || '80000' }}
   SOCIAL_PUSH: "1"
   SOCIAL_REBUILD: "1"
-  SOCIAL_DRY_RUN: ${{ inputs.dry_run && '1' || '' }}
+  SOCIAL_DRY_RUN: ${{ inputs.mode == 'dry-run' && '1' || '' }}
+  SOCIAL_KEEP_DRAFT: ${{ inputs.keep_draft && '1' || '' }}
 
 jobs:
   gate:
@@ -86,4 +101,8 @@ jobs:
       - name: Pre-flight checks (secrets, D1, migrations)
         run: npx tsx scripts/preflight.ts
       - name: Generate, push and re-check carousels
+        if: inputs.mode != 'draft'
         run: npm run job:social
+      - name: Buffer draft test
+        if: inputs.mode == 'draft'
+        run: npx tsx jobs/social.ts draft

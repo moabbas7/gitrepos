@@ -8,11 +8,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { applyMigrations, sqliteDb } from "@/lib/db/sqlite";
-import { BufferClient, pushToChannels } from "@/lib/social/buffer";
+import { BufferClient, pushToChannels, UPLOAD_URL } from "@/lib/social/buffer";
 import { ukDay } from "@/lib/social/schedule";
 import { getPost, insertPost, postedHistory, updatePost } from "@/lib/social/store";
-import { recheckReason, skipPost } from "../jobs/social";
-import { addPostImages, expiredPosts, slideUrl, waitForUrls } from "../jobs/lib/social-branch";
+import { draftTest, recheckReason, settleOutcome, skipPost } from "../jobs/social";
+import { addPostImages, downloadSlides, expiredPosts, slideUrl, waitForUrls } from "../jobs/lib/social-branch";
 import { cumulativeSpark, dailyOrder, windowGain } from "../jobs/lib/social-data";
 import type { MetaCache } from "../jobs/lib/types";
 
@@ -130,8 +130,8 @@ describe("candidate data", () => {
 // ---------------------------------------------------------------------------
 
 const SCHEMA = {
-  CreatePostInput: { inputFields: ["text!", "channelId!", "schedulingType!", "mode!", "dueAt", "assets!", "metadata", "needsApproval"].map(f) },
-  ImageAssetInput: { inputFields: ["id", "url", "metadata"].map(f) },
+  CreatePostInput: { inputFields: ["text!", "channelId!", "schedulingType!", "mode!", "dueAt", "assets!", "metadata", "needsApproval", "saveToDraft"].map(f) },
+  ImageAssetInput: { inputFields: ["id", "metadata"].map(f) },
   InstagramPostMetadataInput: { inputFields: ["type!", "shouldShareToFeed!", "firstComment"].map(f) },
   TikTokPostMetadataInput: { inputFields: ["title", "isAiGenerated"].map(f) },
 };
@@ -139,44 +139,60 @@ function f(s: string) {
   return { name: s.replace("!", ""), type: { kind: s.endsWith("!") ? "NON_NULL" : "SCALAR" } };
 }
 
-function bufferMock(opts: { failOn?: string; deleteMsg?: string } = {}) {
+type MockPost = { id: string; status: string; schedulingType: string; dueAt: string | null; externalLink?: string | null; error?: { message: string } | null; assets: { id: string }[] };
+
+function bufferMock(opts: { failOn?: string; deleteMsg?: string; readBack?: Partial<MockPost>; schema?: typeof SCHEMA } = {}) {
   const created: Record<string, unknown>[] = [];
   const deleted: string[] = [];
+  const uploads: string[] = [];
+  const posts = new Map<string, MockPost>();
   let n = 0;
-  const fetchImpl = vi.fn(async (_url: string, init?: RequestInit) => {
-    const { query, variables } = JSON.parse(String(init!.body)) as { query: string; variables: { input: Record<string, unknown> } };
+  const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
     const ok = (data: unknown) => new Response(JSON.stringify({ data }), { status: 200 });
-    if (query.includes("__type(")) return ok(SCHEMA);
+    if (url === UPLOAD_URL) {
+      const name = Buffer.from(String((init!.headers as Record<string, string>)["Upload-Metadata"]).split(",")[0].split(" ")[1], "base64").toString();
+      uploads.push(name);
+      return new Response(JSON.stringify({ id: `asset-${uploads.length}`, status: "ready" }), { status: 201 });
+    }
+    const { query, variables } = JSON.parse(String(init!.body)) as { query: string; variables: { input: Record<string, unknown> } };
+    if (query.includes("__type(")) return ok(opts.schema ?? SCHEMA);
     if (query.includes("createPost")) {
       if (opts.failOn && variables.input.channelId === opts.failOn) return ok({ createPost: { __typename: "InvalidInputError", message: "Too many images" } });
       created.push(variables.input);
-      return ok({ createPost: { __typename: "PostActionSuccess", post: { id: `p${++n}` } } });
+      const id = `p${++n}`;
+      const i = variables.input as { saveToDraft?: boolean; dueAt?: string; schedulingType?: string; assets: { image: { id: string } }[] };
+      posts.set(id, { id, status: i.saveToDraft ? "draft" : "scheduled", schedulingType: i.schedulingType ?? "notification", dueAt: i.dueAt ?? null, assets: i.assets.map((x) => ({ id: x.image.id })), ...opts.readBack });
+      return ok({ createPost: { __typename: "PostActionSuccess", post: { id } } });
     }
     if (query.includes("deletePost")) {
       deleted.push(String(variables.input.id));
       return ok({ deletePost: opts.deleteMsg ? { __typename: "NotFoundError", message: opts.deleteMsg } : { __typename: "DeletePostSuccess", id: variables.input.id } });
     }
+    if (query.includes("post(input")) return ok({ post: posts.get(String(variables.input.id)) ?? null });
     if (query.includes("organizations")) return ok({ account: { organizations: [{ id: "org1", name: "Me" }] } });
-    if (query.includes("channels")) return ok({ channels: [{ id: "ig1", name: "gitrepos.si", service: "instagram" }] });
+    if (query.includes("channels")) return ok({ channels: [{ id: "ig1", name: "gitrepos.si", service: "instagram" }, { id: "tt1", name: "gitrepos", service: "tiktok" }] });
     return new Response("{}", { status: 400 });
   });
   const client = new BufferClient({ apiKey: "k", fetchImpl: fetchImpl as unknown as typeof fetch, sleep: async () => {} });
-  return { client, created, deleted, fetchImpl };
+  return { client, created, deleted, uploads, posts, fetchImpl };
 }
 
+const PNG = (k: number) => Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47]), Buffer.from([k])]);
 const post = {
   text: "Caption",
   dueAt: new Date("2026-12-14T06:21:00Z"),
-  imageUrls: ["https://raw.githubusercontent.com/x/y/social/posts/a/01.png", "https://raw.githubusercontent.com/x/y/social/posts/a/02.png"],
+  images: [PNG(1), PNG(2)],
   title: "5 GitHub repos worth a look today",
   altTexts: ["Cover", "Repo 1"],
+  name: "daily-2026-12-14-0621",
 };
 
 describe("Buffer client", () => {
-  it("builds a scheduled Instagram carousel and a TikTok photo post from the live schema", async () => {
-    const { client, created } = bufferMock();
+  it("uploads the slides once per organization and attaches them by asset id (Buffer dropped image URLs)", async () => {
+    const { client, created, uploads } = bufferMock();
     const ids = await pushToChannels(client, [{ id: "ig1", service: "instagram" }, { id: "tt1", service: "tiktok" }], post);
     expect(ids).toEqual({ ig1: "p1", tt1: "p2" });
+    expect(uploads).toEqual(["daily-2026-12-14-0621-01.png", "daily-2026-12-14-0621-02.png"]);
     expect(created[0]).toMatchObject({
       text: "Caption",
       channelId: "ig1",
@@ -185,11 +201,17 @@ describe("Buffer client", () => {
       dueAt: "2026-12-14T06:21:00.000Z",
       metadata: { instagram: { type: "post", shouldShareToFeed: true } },
     });
-    expect(created[0].assets).toEqual([
-      { image: { url: post.imageUrls[0], metadata: { altText: "Cover" } } },
-      { image: { url: post.imageUrls[1], metadata: { altText: "Repo 1" } } },
-    ]);
+    expect(created[0].assets).toEqual([{ image: { id: "asset-1", metadata: { altText: "Cover" } } }, { image: { id: "asset-2", metadata: { altText: "Repo 1" } } }]);
+    expect(created[1].assets).toEqual(created[0].assets);
     expect(created[1].metadata).toEqual({ tiktok: { title: post.title } });
+  });
+
+  it("refuses to push when Buffer's schema has no image id (the 14 Dec change, the other way round)", async () => {
+    const schema = structuredClone(SCHEMA);
+    schema.ImageAssetInput.inputFields = ["url", "metadata"].map(f);
+    const { client, created } = bufferMock({ schema });
+    await expect(pushToChannels(client, [{ id: "ig1", service: "instagram" }], post)).rejects.toThrow(/ImageAssetInput has no "id"/);
+    expect(created).toEqual([]);
   });
 
   it("rolls back channels already created when a later one fails", async () => {
@@ -198,18 +220,32 @@ describe("Buffer client", () => {
     expect(deleted).toEqual(["p1"]);
   });
 
+  it("deletes a post Buffer accepted but won't publish automatically, at the slot, with every slide", async () => {
+    const cases: [Partial<MockPost>, RegExp][] = [
+      [{ schedulingType: "notification" }, /not automatic publishing/],
+      [{ dueAt: "2026-12-14T07:21:00.000Z" }, /dueAt is not 2026-12-14T06:21/],
+      [{ assets: [{ id: "asset-1" }] }, /1 of 2 images attached/],
+      [{ status: "draft" }, /not scheduled/],
+    ];
+    for (const [readBack, why] of cases) {
+      const { client, deleted } = bufferMock({ readBack });
+      await expect(pushToChannels(client, [{ id: "ig1", service: "instagram" }], post)).rejects.toThrow(why);
+      expect(deleted).toEqual(["p1"]);
+    }
+  });
+
+  it("reads back a draft (draft test): saveToDraft, no dueAt, never scheduled", async () => {
+    const { client, created } = bufferMock();
+    await pushToChannels(client, [{ id: "ig1", service: "instagram" }], { ...post, dueAt: null });
+    expect(created[0]).toMatchObject({ mode: "addToQueue", saveToDraft: true });
+    expect(created[0]).not.toHaveProperty("dueAt");
+  });
+
   it("refuses to guess when the schema requires a field we don't set", async () => {
-    const { client, fetchImpl } = bufferMock();
-    const real = fetchImpl.getMockImplementation()!;
-    fetchImpl.mockImplementation(async (u: string, init?: RequestInit) => {
-      if (String(init!.body).includes("__type(")) {
-        const s = structuredClone(SCHEMA);
-        s.CreatePostInput.inputFields.push(f("organizationId!"));
-        return new Response(JSON.stringify({ data: s }), { status: 200 });
-      }
-      return real(u, init);
-    });
-    await expect(client.buildInput({ channel: { id: "ig1", service: "instagram" }, ...post })).rejects.toThrow(/organizationId/);
+    const schema = structuredClone(SCHEMA);
+    schema.CreatePostInput.inputFields.push(f("organizationId!"));
+    const { client } = bufferMock({ schema });
+    await expect(client.buildInput({ channel: { id: "ig1", service: "instagram" }, text: "x", dueAt: post.dueAt, assetIds: ["a"], title: "", altTexts: [] })).rejects.toThrow(/organizationId/);
   });
 
   it("reports a bad key clearly and retries a rate limit", async () => {
@@ -285,5 +321,87 @@ describe("slide images (social branch)", () => {
     expect(await waitForUrls(["u1", "u2"], { fetchImpl: png as unknown as typeof fetch, delayMs: 0 })).toBeNull();
     const missing = vi.fn(async () => new Response(null, { status: 404, headers: { "content-type": "text/plain" } }));
     expect(await waitForUrls(["u1"], { fetchImpl: missing as unknown as typeof fetch, tries: 2, delayMs: 0 })).toMatch(/not reachable.*404/);
+  });
+});
+
+describe("after the slot: did Buffer send it?", () => {
+  const SLOT = "2026-12-16T06:21:00.000Z";
+  async function pushed(readBack: Partial<MockPost>) {
+    const d = db();
+    await insertPost(d, { id: "daily-2026-12-16-0621", kind: "daily", slotAt: new Date(SLOT), status: "generated" }, NOW);
+    await updatePost(d, "daily-2026-12-16-0621", { status: "pushed", bufferIds: { ig1: "p1" } });
+    const m = bufferMock();
+    m.posts.set("p1", { id: "p1", status: "scheduled", schedulingType: "automatic", dueAt: SLOT, assets: [], ...readBack });
+    return { d, client: m.client, row: (await getPost(d, "daily-2026-12-16-0621"))! };
+  }
+  const at = (min: number) => new Date(Date.parse(SLOT) + min * 60_000);
+
+  it("sent → published, with the Instagram link", async () => {
+    const t = await pushed({ status: "sent", externalLink: "https://www.instagram.com/p/abc/" });
+    expect(await settleOutcome(t.d, t.client, t.row, at(30))).toMatchObject({ action: "published (Buffer sent it)", problem: false });
+    const r = (await getPost(t.d, t.row.id))!;
+    expect(r.status).toBe("published");
+    expect(r.meta.links).toEqual({ ig1: "https://www.instagram.com/p/abc/" });
+  });
+
+  it("Buffer error → missed, with Buffer's own message", async () => {
+    const t = await pushed({ status: "error", error: { message: "Instagram could not fetch the media" } });
+    expect(await settleOutcome(t.d, t.client, t.row, at(30))).toMatchObject({ action: "missed", problem: true });
+    expect((await getPost(t.d, t.row.id))!).toMatchObject({ status: "missed", error: "Buffer reports a publishing error: Instagram could not fetch the media (Buffer post p1)" });
+  });
+
+  it("still scheduled: waits until 30 min after the slot, then missed (what happened on 14 Dec)", async () => {
+    const t = await pushed({});
+    expect(await settleOutcome(t.d, t.client, t.row, at(20))).toMatchObject({ action: "waiting for Buffer", problem: false });
+    expect((await getPost(t.d, t.row.id))!.status).toBe("pushed");
+    expect(await settleOutcome(t.d, t.client, t.row, at(31))).toMatchObject({ action: "missed", problem: true });
+    expect((await getPost(t.d, t.row.id))!.error).toMatch(/Buffer had not sent it 31 min after its slot \(status=scheduled\)/);
+  });
+
+  it("can't be checked without the key: stays pushed and counts as a problem (red run)", async () => {
+    const t = await pushed({});
+    expect(await settleOutcome(t.d, null, t.row, at(31))).toMatchObject({ problem: true });
+    expect((await getPost(t.d, t.row.id))!.status).toBe("pushed");
+  });
+});
+
+describe("draft test", () => {
+  const slides = (async () => new Response(new Uint8Array(PNG(1)), { status: 200, headers: { "content-type": "image/png" } })) as unknown as typeof fetch;
+
+  it("uploads the newest post's slides as a draft, verifies it, deletes it, and stores nothing", async () => {
+    const d = db();
+    await insertPost(d, { id: "daily-2026-12-15-0621", kind: "daily", slotAt: new Date("2026-12-15T06:21:00Z"), status: "missed", slideUrls: ["u1"] }, NOW);
+    await insertPost(d, { id: "daily-2026-12-16-0621", kind: "daily", slotAt: new Date("2026-12-16T06:21:00Z"), status: "missed", caption: "C", slideUrls: ["u1", "u2", "u3"] }, NOW);
+    const { client, created, deleted, uploads } = bufferMock();
+    const r = await draftTest(d, client, [{ id: "ig1", service: "instagram" }], { keep: false, fetchImpl: slides });
+    expect(r.ok).toBe(true);
+    expect(r.lines.join("\n")).toMatch(/daily-2026-12-16-0621[\s\S]*draft p1 verified[\s\S]*Draft deleted again[\s\S]*PASS/);
+    expect(uploads).toHaveLength(3);
+    expect(created[0]).toMatchObject({ saveToDraft: true, schedulingType: "automatic" });
+    expect(deleted).toEqual(["p1"]);
+    expect((await getPost(d, "daily-2026-12-16-0621"))!).toMatchObject({ status: "missed", bufferIds: {} });
+  });
+
+  it("keeps the draft when asked, and fails clearly when Buffer would only notify", async () => {
+    const d = db();
+    await insertPost(d, { id: "daily-2026-12-16-0621", kind: "daily", slotAt: new Date("2026-12-16T06:21:00Z"), status: "missed", slideUrls: ["u1"] }, NOW);
+    const kept = bufferMock();
+    expect((await draftTest(d, kept.client, [{ id: "ig1", service: "instagram" }], { keep: true, fetchImpl: slides })).ok).toBe(true);
+    expect(kept.deleted).toEqual([]);
+    const notify = bufferMock({ readBack: { schedulingType: "notification" } });
+    const r = await draftTest(d, notify.client, [{ id: "ig1", service: "instagram" }], { keep: false, fetchImpl: slides });
+    expect(r.ok).toBe(false);
+    expect(r.lines.join("\n")).toMatch(/FAIL.*not automatic publishing/);
+    expect(notify.deleted).toEqual(["p1"]);
+  });
+
+  it("says so when there is nothing to test with", async () => {
+    expect(await draftTest(db(), bufferMock().client, [{ id: "ig1", service: "instagram" }], { keep: false, fetchImpl: slides })).toEqual({ ok: false, lines: [expect.stringMatching(/No stored post/)] });
+  });
+
+  it("downloads slides and refuses anything that isn't a PNG", async () => {
+    expect(await downloadSlides(["u1"], slides)).toEqual([PNG(1)]);
+    const html = (async () => new Response("<html>", { status: 200 })) as unknown as typeof fetch;
+    await expect(downloadSlides(["u1"], html)).rejects.toThrow(/not a PNG/);
   });
 });
