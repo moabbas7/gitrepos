@@ -5,6 +5,7 @@ import {
   gate,
   newAlerts,
   plan,
+  postNowCheckTimes,
   reelsAlerts,
   reelsCheckDecision,
   slotStart,
@@ -228,6 +229,36 @@ describe("carousel alerts", () => {
     expect(h.ok).toBe(false);
     expect(newAlerts(at("2026-12-16T07:30:00Z"), h.alerts)).toHaveLength(1);
     expect(newAlerts(at("2026-12-16T07:40:00Z"), h.alerts)).toHaveLength(0);
+  });
+});
+
+describe("post-now carousels (social.yml mode post-now)", () => {
+  const meta = JSON.stringify({ postNow: { dueAt: "2026-12-16T12:11:00.000Z", originalSlotAt: "2026-12-16T06:21:00.000Z" } });
+  const pushed = { id: "daily-2026-12-16-0621", slot_at: "2026-12-16T12:11:00.000Z", status: "pushed", error: null, meta };
+  const prev = { id: "daily-2026-12-15-0621", slot_at: "2026-12-15T06:21:00.000Z", status: "published", error: null };
+
+  it("dispatches the check run 30 min after the new dueAt, once", () => {
+    const checks = postNowCheckTimes([prev, pushed]);
+    expect(checks.map((d) => d.toISOString())).toEqual(["2026-12-16T12:41:00.000Z"]);
+    const now = "2026-12-16T12:45:00Z";
+    const runs = [...quiet(now).filter((r) => r.workflow !== "social.yml"), run("hourly.yml", "2026-12-16T12:05:00Z"), run("social.yml", "2026-12-16T12:00:00Z")];
+    expect(plan(at(now), runs).dispatch).toBeNull(); // without it: nothing until tomorrow
+    expect(plan(at(now), runs, { socialChecks: checks }).dispatch).toBe("social.yml");
+    expect(plan(at(now), [...runs, run("social.yml", "2026-12-16T12:42:00Z")], { socialChecks: checks }).dispatch).toBeNull();
+    // Once confirmed (published), no more extra check runs.
+    expect(postNowCheckTimes([{ ...pushed, status: "published" }])).toEqual([]);
+  });
+
+  it("/health counts it from the new dueAt, not 06:21", () => {
+    const failed = { ...pushed, slot_at: "2026-12-16T06:21:00.000Z", status: "failed", error: "Buffer said no", meta: null };
+    expect(socialHealth(at("2026-12-16T12:00:00Z"), [prev, failed]).ok).toBe(false);
+    const before = socialHealth(at("2026-12-16T13:05:00Z"), [prev, pushed]);
+    expect(before.ok).toBe(true); // within an hour of 12:11
+    expect(before.slots.find((s) => s.id === pushed.id)).toMatchObject({ at: "2026-12-16T12:11:00.000Z", status: "pushed" });
+    expect(socialHealth(at("2026-12-16T13:20:00Z"), [prev, pushed]).alerts.map((a) => a.message)).toEqual([
+      "carousel daily-2026-12-16-0621 (2026-12-16T12:11Z): pushed but not confirmed sent by Buffer",
+    ]);
+    expect(socialHealth(at("2026-12-16T13:20:00Z"), [prev, { ...pushed, status: "published" }]).ok).toBe(true);
   });
 });
 

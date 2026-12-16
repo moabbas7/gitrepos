@@ -154,3 +154,59 @@ export async function updatePost(db: Db, id: string, u: PostUpdate, opts: { expe
   const r = await db.run(`UPDATE social_posts SET ${sets.join(", ")} WHERE ${where}`, params);
   return r.changes > 0;
 }
+
+// ---------------------------------------------------------------------------
+// post-now (jobs/social.ts post-now): a one-off push of a failed/missed slot, due 10 min later
+// ---------------------------------------------------------------------------
+
+/** Who is pushing a slot right now (meta.postNowClaim), so a second post-now run refuses. */
+export interface PostNowClaim {
+  runId: string;
+  at: string;
+}
+
+/** What a post-now push recorded (meta.postNow); slot_at then holds `dueAt` too. */
+export interface PostNowRecord {
+  dueAt: string;
+  originalSlotAt: string;
+  runId: string;
+  pushedAt: string;
+}
+
+/**
+ * Claims a failed/missed slot with no Buffer post for one post-now run. Atomic: false if the slot
+ * changed status, got a Buffer post, or another run's claim is newer than `staleBefore`.
+ */
+export async function claimPostNow(db: Db, id: string, claim: PostNowClaim, staleBefore: Date): Promise<boolean> {
+  const r = await db.run(
+    `UPDATE social_posts SET meta = json_set(COALESCE(meta, '{}'), '$.postNowClaim', json(?)), updated_at = ?
+     WHERE id = ? AND status IN ('failed', 'missed') AND buffer_ids = '{}'
+       AND (json_extract(meta, '$.postNowClaim.at') IS NULL OR json_extract(meta, '$.postNowClaim.at') < ?)`,
+    [JSON.stringify(claim), claim.at, id, staleBefore.toISOString()],
+  );
+  return r.changes > 0;
+}
+
+/** Drops our claim (the push failed); the slot keeps its status and error. */
+export async function releasePostNow(db: Db, id: string, runId: string, failure: string, now: Date): Promise<void> {
+  await db.run(
+    `UPDATE social_posts SET meta = json_set(json_remove(meta, '$.postNowClaim'), '$.postNowFailed', json(?)), updated_at = ?
+     WHERE id = ? AND json_extract(meta, '$.postNowClaim.runId') = ?`,
+    [JSON.stringify({ at: now.toISOString(), runId, error: failure.slice(0, 500) }), now.toISOString(), id, runId],
+  );
+}
+
+/**
+ * Records a post-now push like a normal one (status pushed, Buffer ids), with slot_at moved to the
+ * Buffer dueAt so the after-slot check, /latest and the cron Worker use the new time. Only while
+ * our claim holds and the slot is still failed/missed with no Buffer post.
+ */
+export async function finishPostNow(db: Db, id: string, bufferIds: Record<string, string>, rec: PostNowRecord): Promise<boolean> {
+  const r = await db.run(
+    `UPDATE social_posts SET status = 'pushed', slot_at = ?, buffer_ids = ?, error = NULL,
+       meta = json_set(json_remove(json_remove(meta, '$.postNowClaim'), '$.postNowFailed'), '$.postNow', json(?)), updated_at = ?
+     WHERE id = ? AND status IN ('failed', 'missed') AND buffer_ids = '{}' AND json_extract(meta, '$.postNowClaim.runId') = ?`,
+    [rec.dueAt, JSON.stringify(bufferIds), JSON.stringify(rec), rec.pushedAt, id, rec.runId],
+  );
+  return r.changes > 0;
+}

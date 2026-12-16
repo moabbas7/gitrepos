@@ -306,10 +306,14 @@ export class BufferClient {
   }
 }
 
-/** A carousel to create: images as bytes (uploaded once per Buffer organization). dueAt null = draft. */
+/**
+ * A carousel to create: images as bytes (uploaded once per Buffer organization). dueAt null = draft.
+ * A function is called once, after the images are uploaded and before the first createPost (post-now
+ * sets "10 minutes from now" then, however long the uploads took).
+ */
 export interface CarouselPost {
   text: string;
-  dueAt: Date | null;
+  dueAt: Date | null | (() => Date);
   images: Buffer[];
   title: string;
   altTexts: string[];
@@ -324,6 +328,7 @@ export interface CarouselPost {
  */
 export async function pushToChannels(client: BufferClient, channels: readonly Pick<Channel, "id" | "service">[], post: CarouselPost): Promise<Record<string, string>> {
   const created: Record<string, string> = {};
+  let dueAt: Date | null | undefined = typeof post.dueAt === "function" ? undefined : post.dueAt;
   try {
     const known = await client.channels();
     const assetsByOrg = new Map<string, string[]>();
@@ -332,9 +337,10 @@ export async function pushToChannels(client: BufferClient, channels: readonly Pi
       if (!org) throw new BufferError(`Buffer channel ${ch.id} was not found in any organization`);
       if (!assetsByOrg.has(org)) assetsByOrg.set(org, await client.uploadImages(org, post.images, post.name));
       const assetIds = assetsByOrg.get(org)!;
-      const input = await client.buildInput({ channel: ch, text: post.text, dueAt: post.dueAt, assetIds, title: post.title, altTexts: post.altTexts });
+      if (dueAt === undefined) dueAt = (post.dueAt as () => Date)();
+      const input = await client.buildInput({ channel: ch, text: post.text, dueAt, assetIds, title: post.title, altTexts: post.altTexts });
       created[ch.id] = await client.createPost(input);
-      const problem = verifyPost(await client.getPost(created[ch.id]), { dueAt: post.dueAt, assets: assetIds.length });
+      const problem = verifyPost(await client.getPost(created[ch.id]), { dueAt, assets: assetIds.length });
       if (problem) throw new BufferError(problem);
     }
     return created;

@@ -18,6 +18,11 @@ name: social (Instagram carousels via Buffer)
 #   draft    Buffer draft test: uploads the newest stored post's slides, creates a draft on every
 #            channel, reads it back, deletes it (tick keep_draft to leave it in Buffer). Stores
 #            nothing and never schedules anything.
+#   post-now one-off for a slot whose status is failed or missed (give slot_id, e.g.
+#            daily-2026-12-16-0621): schedules its stored carousel in Buffer 10 min from now, with
+#            the normal re-checks and read-back, and records it as pushed at that time (the Worker's
+#            check run and /health follow the new time). Refuses future slots, slots that already
+#            have a Buffer post, and a slot another post-now run is pushing. Nothing is generated.
 on:
   schedule:
     # Backup only: the gitrepos-cron Worker dispatches this 3 h and 1.5 h before each post (UK
@@ -28,10 +33,14 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "live = normal run; dry-run = list channels, build payloads, create nothing; draft = Buffer draft test"
+        description: "live = normal run; dry-run = list channels, build payloads, create nothing; draft = Buffer draft test; post-now = push one failed/missed slot (slot_id) 10 min from now"
         type: choice
-        options: [live, dry-run, draft]
+        options: [live, dry-run, draft, post-now]
         default: live
+      slot_id:
+        description: "post-now mode only: the slot id, e.g. daily-2026-12-16-0621"
+        type: string
+        default: ""
       keep_draft:
         description: "draft mode only: leave the test draft in Buffer instead of deleting it"
         type: boolean
@@ -101,8 +110,13 @@ jobs:
       - name: Pre-flight checks (secrets, D1, migrations)
         run: npx tsx scripts/preflight.ts
       - name: Generate, push and re-check carousels
-        if: inputs.mode != 'draft'
+        if: inputs.mode != 'draft' && inputs.mode != 'post-now'
         run: npm run job:social
       - name: Buffer draft test
         if: inputs.mode == 'draft'
         run: npx tsx jobs/social.ts draft
+      - name: Post one failed/missed slot now
+        if: inputs.mode == 'post-now'
+        env:
+          SLOT_ID: ${{ inputs.slot_id }}
+        run: npx tsx jobs/social.ts post-now "$SLOT_ID"

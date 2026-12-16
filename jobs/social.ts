@@ -6,6 +6,8 @@
  *   npx tsx jobs/social.ts draft [--keep]      draft test: upload the newest post's slides as a Buffer draft,
  *                                              read it back, delete it (unless --keep); nothing stored
  *   npx tsx jobs/social.ts skip <post-id> --reason "…"   remove a post from Buffer and our queue
+ *   npx tsx jobs/social.ts post-now <post-id>   one-off: schedule a failed/missed slot's stored carousel
+ *                                              in Buffer 10 min from now (see postNow)
  *
  * Each phase writes its own job_runs row (social:generate, social:push, social:skip) with what it
  * did in `meta`. A failing slot is skipped cleanly: nothing broken is ever pushed.
@@ -41,7 +43,7 @@ import { generateCopy, moneyAngleAllowed, plainHeadline, templateCopy } from "@/
 import { loadAssets, renderCarousel } from "@/lib/social/render";
 import { dailyEyebrow, slotFromId, slotsBetween, ukDay, weekStartUk, weeklyEyebrow, type Slot } from "@/lib/social/schedule";
 import { excludedIds, ineligibleReason, pickRepos } from "@/lib/social/select";
-import { getPost, insertPost, postedHistory, postsBetween, updatePost, type PostRow } from "@/lib/social/store";
+import { claimPostNow, finishPostNow, getPost, insertPost, postedHistory, postsBetween, releasePostNow, updatePost, type PostNowClaim, type PostRow } from "@/lib/social/store";
 import type { PostCopy } from "@/lib/social/types";
 import { checkoutDataBranch, DataStore } from "./lib/data-store";
 import { loadMeta, loadStars, META_FILE, STARS_FILE } from "./lib/files";
@@ -458,6 +460,80 @@ export async function draftTest(
   }
 }
 
+// ---------------------------------------------------------------------------
+// post-now
+// ---------------------------------------------------------------------------
+
+/** post-now: Buffer dueAt is this long after the push (rounded up to the whole minute). */
+export const POST_NOW_LEAD_MS = 10 * MIN;
+/** A post-now claim older than this is from a dead run (the job times out at 30 min). */
+export const POST_NOW_CLAIM_MS = 45 * MIN;
+
+/**
+ * One-off (Actions → social → mode "post-now"): schedules an already generated carousel whose slot
+ * failed or was missed in Buffer, due 10 minutes after its slides are uploaded, with the same
+ * re-checks and read-back as a normal push (scheduled, automatic, exact dueAt, every slide; anything
+ * else is deleted again). Refuses a future slot, any status but failed/missed, a slot that already
+ * has a Buffer post, and a slot another post-now run is pushing. Recorded as `pushed` with slot_at
+ * moved to the new dueAt, so the after-slot check (Worker: dueAt + 30 min), /health and /latest use it.
+ */
+export async function postNow(
+  db: Db,
+  client: BufferClient,
+  channels: readonly Pick<Channel, "id" | "service">[],
+  id: string,
+  opts: { runId: string; clock?: () => Date; recheck: (repos: PostRow["repos"]) => Promise<string | null>; fetchImpl?: typeof fetch; urlCheck?: typeof waitForUrls },
+): Promise<{ ok: boolean; lines: string[]; dueAt?: Date }> {
+  const clock = opts.clock ?? (() => new Date());
+  const now = clock();
+  const refuse = (why: string) => ({ ok: false, lines: [`**REFUSED** \`${id}\`: ${why}`, "", "Nothing was created in Buffer or changed in D1."] });
+  const slot = slotFromId(id, SOCIAL);
+  if (!slot) return refuse("not a post id (daily-YYYY-MM-DD-HHMM or weekly-YYYY-MM-DD)");
+  const p = await getPost(db, id);
+  if (!p) return refuse("no stored post for this slot (only an already generated carousel can be posted now)");
+  if (slot.at.getTime() > now.getTime() || Date.parse(p.slotAt) > now.getTime()) return refuse(`its slot (${p.slotAt}) is in the future: the normal schedule posts it`);
+  if (p.status !== "failed" && p.status !== "missed") return refuse(`status is ${p.status}; only a failed or missed slot can be posted now`);
+  if (Object.keys(p.bufferIds).length) return refuse(`it already has a Buffer post (${Object.values(p.bufferIds).join(", ")})`);
+  if (!p.slideUrls.length || !p.caption) return refuse("it has no stored slides or caption (it was never fully generated)");
+  if (!channels.length) return refuse("no Buffer channels in config/social.json");
+  const claim = p.meta.postNowClaim as PostNowClaim | undefined;
+  if (claim && Date.parse(claim.at) > now.getTime() - POST_NOW_CLAIM_MS) return refuse(`a post-now run (${claim.runId}, started ${claim.at}) is already in progress for it`);
+  if (!(await claimPostNow(db, id, { runId: opts.runId, at: now.toISOString() }, new Date(now.getTime() - POST_NOW_CLAIM_MS))))
+    return refuse("it changed while starting (another post-now run, a skip, or a push): run again to see why");
+
+  const lines = [`Posting **${id}** now (${p.slideUrls.length} slides, was ${p.status} for ${p.slotAt}).`];
+  let bufferIds: Record<string, string> | null = null;
+  let dueAt: Date | null = null;
+  try {
+    const why = await opts.recheck(p.repos);
+    if (why) throw new Error(`re-check failed, not posting: ${why}`);
+    const urlProblem = await (opts.urlCheck ?? waitForUrls)(p.slideUrls);
+    if (urlProblem) throw new Error(urlProblem);
+    bufferIds = await pushToChannels(client, channels, {
+      text: p.caption,
+      dueAt: () => (dueAt = new Date(Math.ceil((clock().getTime() + POST_NOW_LEAD_MS) / MIN) * MIN)),
+      images: await downloadSlides(p.slideUrls, opts.fetchImpl),
+      title: String(p.meta.title ?? ""),
+      altTexts: (p.meta.altTexts as string[] | undefined) ?? [],
+      name: p.id,
+    });
+    const due = dueAt as Date | null;
+    if (!due) throw new Error("no Buffer post was created");
+    const ok = await finishPostNow(db, id, bufferIds, { dueAt: due.toISOString(), originalSlotAt: p.slotAt, runId: opts.runId, pushedAt: clock().toISOString() });
+    if (!ok) throw new Error("the slot changed while pushing (skip-post?): Buffer post deleted again");
+    for (const [ch, b] of Object.entries(bufferIds)) lines.push(`- Channel ${ch}: Buffer post ${b} verified (scheduled, automatic publishing, dueAt ${due.toISOString()}, ${p.slideUrls.length} images).`);
+    lines.push("", `**PASS:** recorded as pushed, due ${due.toISOString()}. The cron Worker checks it was sent about 30 min after that.`);
+    return { ok: true, lines, dueAt: due };
+  } catch (e) {
+    const msg = (e as Error).message;
+    // pushToChannels already deleted what it created on its own errors; this covers a failed record.
+    if (bufferIds) for (const b of Object.values(bufferIds)) await client.deletePost(b).catch(() => {});
+    await releasePostNow(db, id, opts.runId, msg, clock()).catch(() => {});
+    lines.push("", `**FAIL:** ${msg}`, "", "Anything created in Buffer was deleted again; the slot keeps its status.");
+    return { ok: false, lines };
+  }
+}
+
 /** Dry run: list the Buffer channels and build (not send) each due post's payload. */
 async function dryRun(client: BufferClient | null, posts: PostRow[], actions: Record<string, unknown>[]) {
   if (!client) {
@@ -577,7 +653,34 @@ async function cli() {
     });
     return;
   }
-  console.error('usage: jobs/social.ts run [--dry-run] | draft [--keep] | skip <post-id> --reason "…"');
+  if (cmd === "post-now") {
+    const id = (rest.find((a) => !a.startsWith("--")) ?? "").trim();
+    if (!id) {
+      console.error("usage: jobs/social.ts post-now <post-id>");
+      process.exit(2);
+    }
+    await main("social:post-now", async (ctx) => {
+      if (!env.bufferKey) throw new Error("BUFFER_API_KEY is not set");
+      const gh = new GitHub({ log: ctx.log });
+      const r = await postNow(ctx.db, new BufferClient({ apiKey: env.bufferKey }), SOCIAL.channels, id, {
+        runId: process.env.GITHUB_RUN_ID ? `actions-${process.env.GITHUB_RUN_ID}` : `local-${process.pid}`,
+        recheck: (repos) => recheckReason(ctx.db, loadData(), gh, repos, new Date()),
+      });
+      ctx.meta.post = id;
+      ctx.meta.result = r.ok ? "pushed" : "failed";
+      if (r.dueAt) ctx.meta.dueAt = r.dueAt.toISOString();
+      // On /latest before it goes out (a pushed post is listed; the site needs a rebuild to show it).
+      if (r.ok && env.rebuild && process.env.GITHUB_REPOSITORY && process.env.DATA_PUSH_TOKEN) {
+        const rb = await requestDeployOnlyRebuild({ repo: process.env.GITHUB_REPOSITORY, token: process.env.DATA_PUSH_TOKEN, ref: process.env.GITHUB_REF_NAME || "main" });
+        r.lines.push("", `Site rebuild for /latest: ${rb.action} (${rb.reason}).`);
+        ctx.meta.rebuild = rb;
+      }
+      summary(["### Carousels: post now", "", ...r.lines].join("\n"));
+      if (!r.ok) throw new Error("post-now failed (see summary)");
+    });
+    return;
+  }
+  console.error('usage: jobs/social.ts run [--dry-run] | draft [--keep] | skip <post-id> --reason "…" | post-now <post-id>');
   process.exit(2);
 }
 

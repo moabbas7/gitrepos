@@ -76,6 +76,34 @@ export function socialSlots(now: Date, back = 1, ahead = 1): SocialSlot[] {
   return out.sort((a, b) => a.at.getTime() - b.at.getTime());
 }
 
+/**
+ * A carousel pushed by `social.yml` mode post-now has its own Buffer dueAt (meta.postNow.dueAt, also
+ * in slot_at) instead of its slot time. Null for a normal slot.
+ */
+export function postNowDueAt(meta: string | null | undefined): Date | null {
+  try {
+    const d = (JSON.parse(meta ?? "{}") as { postNow?: { dueAt?: unknown } }).postNow?.dueAt;
+    const t = typeof d === "string" ? Date.parse(d) : NaN;
+    return Number.isFinite(t) ? new Date(t) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Extra social.yml check runs for post-now carousels Buffer hasn't confirmed yet: 30 min after
+ * their own dueAt (the normal check run is 30 min after the fixed slot time).
+ */
+export function postNowCheckTimes(rows: readonly SocialPostRow[]): Date[] {
+  const after = -SOCIAL_LEADS_MIN[SOCIAL_LEADS_MIN.length - 1] * MIN;
+  const out: Date[] = [];
+  for (const r of rows) {
+    const due = r.status === "pushed" ? postNowDueAt(r.meta) : null;
+    if (due) out.push(new Date(due.getTime() + after));
+  }
+  return out;
+}
+
 /** Dispatch instants for social.yml on the UK days around `now` (sorted). */
 export function socialDispatchTimes(now: Date): Date[] {
   const out: number[] = [];
@@ -173,7 +201,11 @@ const links = (meta: string | null | undefined): string[] => {
 export function socialHealth(now: Date, rows: readonly SocialPostRow[]): SocialHealth {
   const t = now.getTime();
   const byId = new Map(rows.map((r) => [r.id, r]));
-  const slots = socialSlots(now, 3, 1).filter((s) => s.at.getTime() >= t - ALERT_WINDOW_MS);
+  // A post-now carousel counts from its own Buffer dueAt, not the slot time it missed.
+  const slots = socialSlots(now, 3, 1)
+    .map((s) => ({ ...s, at: postNowDueAt(byId.get(s.id)?.meta) ?? s.at }))
+    .filter((s) => s.at.getTime() >= t - ALERT_WINDOW_MS)
+    .sort((a, b) => a.at.getTime() - b.at.getTime());
   const next = slots.find((s) => s.at.getTime() > t);
   const shown = [...slots.filter((s) => s.at.getTime() <= t).slice(-4), ...(next ? [next] : [])];
   const alerts: Alert[] = [];
@@ -276,8 +308,11 @@ export function bufferSchemaProblems(data: SchemaData | null | undefined): strin
   return p;
 }
 
-/** Start of the slot that `now` falls in (the latest slot start <= now). */
-export function slotStart(wf: Workflow, now: Date): Date {
+/**
+ * Start of the slot that `now` falls in (the latest slot start <= now). `socialChecks`: extra
+ * social.yml check-run times (postNowCheckTimes), only known to the Worker.
+ */
+export function slotStart(wf: Workflow, now: Date, socialChecks: readonly Date[] = []): Date {
   const t = now.getTime();
   const dayStart = Math.floor(t / DAY) * DAY;
   let s: number;
@@ -289,7 +324,7 @@ export function slotStart(wf: Workflow, now: Date): Date {
     s = Math.floor((t - 40 * MIN) / (6 * HOUR)) * 6 * HOUR + 40 * MIN;
   } else if (wf === "social.yml") {
     // 3 h and 1.5 h before each carousel post (UK local time)
-    s = Math.max(...socialDispatchTimes(now).map((d) => d.getTime()).filter((x) => x <= t));
+    s = Math.max(...[...socialDispatchTimes(now), ...socialChecks].map((d) => d.getTime()).filter((x) => x <= t));
   } else {
     // 01:20 daily (after the 00:40 metadata refresh, so star history covers midnight)
     s = dayStart + 80 * MIN;
@@ -336,6 +371,8 @@ export interface PlanOptions {
   stale?: boolean;
   /** Don't re-dispatch hourly for staleness more often than this. */
   staleRetryMs?: number;
+  /** Extra social.yml check-run times for post-now carousels (postNowCheckTimes, from D1). */
+  socialChecks?: readonly Date[];
 }
 
 /**
@@ -352,7 +389,7 @@ export function plan(now: Date, runs: readonly RunInfo[], opts: PlanOptions = {}
 
   for (const wf of WORKFLOWS) {
     const mine = ours.filter((r) => r.workflow === wf);
-    const start = slotStart(wf, now).getTime();
+    const start = slotStart(wf, now, opts.socialChecks).getTime();
     const filled = mine.some((r) => fillsSlot(r) && Date.parse(r.createdAt) >= start);
     const lastCreated = Math.max(0, ...mine.filter(fillsSlot).map((r) => Date.parse(r.createdAt)));
     const staleRetry = wf === "hourly.yml" && !!opts.stale && now.getTime() - lastCreated >= (opts.staleRetryMs ?? 50 * MIN);

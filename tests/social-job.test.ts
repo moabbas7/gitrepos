@@ -11,7 +11,7 @@ import { applyMigrations, sqliteDb } from "@/lib/db/sqlite";
 import { BufferClient, pushToChannels, UPLOAD_URL } from "@/lib/social/buffer";
 import { ukDay } from "@/lib/social/schedule";
 import { getPost, insertPost, postedHistory, updatePost } from "@/lib/social/store";
-import { draftTest, recheckReason, settleOutcome, skipPost } from "../jobs/social";
+import { draftTest, postNow, recheckReason, settleOutcome, skipPost } from "../jobs/social";
 import { addPostImages, downloadSlides, expiredPosts, slideUrl, waitForUrls } from "../jobs/lib/social-branch";
 import { cumulativeSpark, dailyOrder, windowGain } from "../jobs/lib/social-data";
 import type { MetaCache } from "../jobs/lib/types";
@@ -405,3 +405,127 @@ describe("draft test", () => {
     await expect(downloadSlides(["u1"], html)).rejects.toThrow(/not a PNG/);
   });
 });
+
+describe("post-now (one-off push of a failed/missed slot)", () => {
+  const slides = (async () => new Response(new Uint8Array(PNG(1)), { status: 200, headers: { "content-type": "image/png" } })) as unknown as typeof fetch;
+  const ID = "daily-2026-12-16-0621";
+  const T = new Date("2026-12-16T12:00:07Z");
+  const DUE = "2026-12-16T12:11:00.000Z"; // now + 10 min, rounded up to the minute
+  const ch = [{ id: "ig1", service: "instagram" }];
+  const base = { runId: "actions-1", clock: () => T, recheck: async () => null, fetchImpl: slides, urlCheck: async () => null };
+
+  async function slotRow(status: "failed" | "missed" | "pushed" | "published" | "generated", over: Partial<Parameters<typeof insertPost>[1]> = {}) {
+    const d = db();
+    await insertPost(d, { id: ID, kind: "daily", slotAt: new Date("2026-12-16T06:21:00Z"), status, caption: "C", repos: [{ id: 1, fullName: "o1/r1" }], slideUrls: ["u1", "u2", "u3"], error: "Buffer said no", meta: { title: "Hook", altTexts: ["a", "b", "c"] }, ...over }, NOW);
+    return d;
+  }
+
+  it("schedules it 10 min out with the full read-back and records it as pushed at the new time", async () => {
+    const d = await slotRow("failed");
+    const { client, created, uploads, deleted } = bufferMock();
+    const r = await postNow(d, client, ch, ID, base);
+    expect(r.ok).toBe(true);
+    expect(r.dueAt?.toISOString()).toBe(DUE);
+    expect(uploads).toHaveLength(3);
+    expect(created).toHaveLength(1);
+    expect(created[0]).toMatchObject({ channelId: "ig1", mode: "customScheduled", schedulingType: "automatic", dueAt: DUE });
+    expect(deleted).toEqual([]);
+    const row = (await getPost(d, ID))!;
+    expect(row).toMatchObject({ status: "pushed", slotAt: DUE, bufferIds: { ig1: "p1" }, error: null });
+    expect(row.meta).toMatchObject({ title: "Hook", postNow: { dueAt: DUE, originalSlotAt: "2026-12-16T06:21:00.000Z", runId: "actions-1" } });
+    expect(row.meta).not.toHaveProperty("postNowClaim");
+    // The normal after-slot check then settles it from the new time.
+    expect(await settleOutcome(d, client, row, new Date(Date.parse(DUE) + 31 * 60_000))).toMatchObject({ action: "missed" });
+  });
+
+  it("works for a missed slot too", async () => {
+    const d = await slotRow("missed");
+    expect((await postNow(d, bufferMock().client, ch, ID, base)).ok).toBe(true);
+  });
+
+  it("refuses future slots, other statuses, slots already in Buffer, and unknown ids, touching nothing", async () => {
+    const cases: [() => Promise<ReturnType<typeof db>>, string, RegExp][] = [
+      [() => slotRow("failed"), "daily-2026-12-17-0621", /no stored post/],
+      [async () => slotRow("failed", { id: "daily-2026-12-17-0621", slotAt: new Date("2026-12-17T06:21:00Z") }), "daily-2026-12-17-0621", /in the future/],
+      [() => slotRow("pushed"), ID, /status is pushed/],
+      [() => slotRow("published"), ID, /status is published/],
+      [() => slotRow("generated"), ID, /status is generated/],
+      [() => slotRow("failed"), "daily-2026-12-16-0622", /not a post id/],
+      [async () => {
+        const d = await slotRow("missed");
+        await updatePost(d, ID, { bufferIds: { ig1: "old" } });
+        return d;
+      }, ID, /already has a Buffer post \(old\)/],
+    ];
+    for (const [make, id, why] of cases) {
+      const d = await make();
+      const before = await getPost(d, id);
+      const m = bufferMock();
+      const r = await postNow(d, m.client, ch, id, base);
+      expect(r.ok).toBe(false);
+      expect(r.lines.join("\n")).toMatch(why);
+      expect(m.fetchImpl).not.toHaveBeenCalled();
+      expect(await getPost(d, id)).toEqual(before);
+    }
+  });
+
+  it("refuses while another post-now run holds the slot, but not a dead run's stale claim", async () => {
+    const d = await slotRow("failed", { meta: { postNowClaim: { runId: "actions-0", at: "2026-12-16T11:50:00.000Z" } } });
+    const m = bufferMock();
+    const r = await postNow(d, m.client, ch, ID, base);
+    expect(r.lines.join("\n")).toMatch(/post-now run \(actions-0.*already in progress/);
+    expect(m.created).toEqual([]);
+    const stale = await slotRow("failed", { meta: { postNowClaim: { runId: "actions-0", at: "2026-12-16T11:00:00.000Z" } } });
+    expect((await postNow(stale, bufferMock().client, ch, ID, base)).ok).toBe(true);
+  });
+
+  it("a second run after the first succeeded refuses (it has a Buffer post now)", async () => {
+    const d = await slotRow("failed");
+    expect((await postNow(d, bufferMock().client, ch, ID, base)).ok).toBe(true);
+    const again = bufferMock();
+    expect((await postNow(d, again.client, ch, ID, base)).ok).toBe(false);
+    expect(again.created).toEqual([]);
+  });
+
+  it("deletes the Buffer post and fails when the read-back is wrong; the slot keeps its status and can be retried", async () => {
+    for (const readBack of [{ schedulingType: "notification" }, { dueAt: "2026-12-16T06:21:00.000Z" }, { assets: [{ id: "asset-1" }] }, { status: "draft" }]) {
+      const d = await slotRow("missed");
+      const m = bufferMock({ readBack });
+      const r = await postNow(d, m.client, ch, ID, base);
+      expect(r.ok).toBe(false);
+      expect(r.lines.join("\n")).toMatch(/FAIL/);
+      expect(m.deleted).toEqual(["p1"]);
+      const row = (await getPost(d, ID))!;
+      expect(row).toMatchObject({ status: "missed", slotAt: "2026-12-16T06:21:00.000Z", bufferIds: {}, error: "Buffer said no" });
+      expect(row.meta).not.toHaveProperty("postNowClaim");
+      expect(row.meta.postNowFailed).toMatchObject({ runId: "actions-1" });
+      expect((await postNow(d, bufferMock().client, ch, ID, base)).ok).toBe(true);
+    }
+  });
+
+  it("never pushes repos that turned hidden or spam, or slides that aren't served", async () => {
+    const d = await slotRow("failed");
+    const m = bufferMock();
+    const r = await postNow(d, m.client, ch, ID, { ...base, recheck: async () => "o1/r1: blocklisted" });
+    expect(r.lines.join("\n")).toMatch(/re-check failed.*blocklisted/);
+    expect(m.created).toEqual([]);
+    const r2 = await postNow(d, m.client, ch, ID, { ...base, urlCheck: async () => "slide u2 not reachable" });
+    expect(r2.ok).toBe(false);
+    expect(m.created).toEqual([]);
+    expect((await getPost(d, ID))!.status).toBe("failed");
+  });
+
+  it("deletes the Buffer post again if a skip-post lands while it pushes", async () => {
+    const d = await slotRow("failed");
+    const m = bufferMock();
+    const recheck = async () => {
+      await updatePost(d, ID, { status: "skipped", error: "skip-post: no" });
+      return null;
+    };
+    const r = await postNow(d, m.client, ch, ID, { ...base, recheck });
+    expect(r.ok).toBe(false);
+    expect(m.deleted).toEqual(["p1"]);
+    expect((await getPost(d, ID))!).toMatchObject({ status: "skipped", bufferIds: {} });
+  });
+});
+

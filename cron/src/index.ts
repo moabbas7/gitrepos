@@ -24,6 +24,7 @@ import {
   bufferSchemaProblems,
   newAlerts,
   plan,
+  postNowCheckTimes,
   readSiteStatus,
   REELS,
   reelsAlerts,
@@ -104,7 +105,14 @@ export async function tick(env: Env, now: Date): Promise<void> {
     await logRow(env, now, "-", "stale", `site data is ${Math.round(status.ageMs! / 60_000)} min old (rankedAt ${status.rankedAt})`);
   }
 
-  const p = plan(now, runs, { stale });
+  // A post-now carousel (social.yml mode post-now) gets its check run 30 min after its own dueAt.
+  let socialChecks: Date[] = [];
+  try {
+    socialChecks = postNowCheckTimes(await socialRows(env, now));
+  } catch (e) {
+    console.error(`social_posts unavailable for post-now checks: ${String(e)}`);
+  }
+  const p = plan(now, runs, { stale, socialChecks });
   for (const d of p.decisions) console.log(JSON.stringify({ workflow: d.workflow, action: d.action, reason: d.reason }));
   // Due but blocked by a waiting run: worth a D1 row (rare). Everything else is routine and only
   // goes to Workers Logs.
