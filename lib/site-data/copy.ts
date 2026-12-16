@@ -83,6 +83,14 @@ export const STATIC_COPY = {
     lead: "The website of @gitrepos.si on Instagram.",
     ogKey: "about",
   },
+  contact: {
+    title: "Contact GitRepos",
+    description: "Get in touch with GitRepos by Instagram DM to @gitrepos.si: questions, corrections, removals and promotions.",
+    eyebrow: "Contact",
+    headline: "Contact",
+    lead: "DM @gitrepos.si on Instagram.",
+    ogKey: "default",
+  },
   data: {
     title: "Open data: daily GitHub trending rankings (CC0)",
     description:
