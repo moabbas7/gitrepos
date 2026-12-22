@@ -167,6 +167,33 @@ describe("finding the channel", () => {
   });
 });
 
+describe("finding YouTube by name (Buffer shows it without a handle)", () => {
+  const yt = (id: string, name: string, over = {}) => chan(id, "youtube", name, over);
+  const find = (channels: Record<string, unknown>[], id: string | null = null) => {
+    const cfg = config("live", "live");
+    Object.assign(cfg.youtube, { name: channelsJson.youtube.name, id });
+    return channelFinder(fakeBuffer({ channels: [CHANS[0], ...channels] }).buffer, cfg, IG)("youtube");
+  };
+
+  it("falls back to the exact name or display name, ignoring case", async () => {
+    expect(await find([yt("y", "Gitrepos")])).toMatchObject({ id: "y" });
+    expect(await find([yt("y", "UC123", { displayName: "GITREPOS" }), yt("z", "Gitrepos fans"), chan("t", "tiktok", "Gitrepos")])).toMatchObject({ id: "y" });
+    // The handle wins while it is there.
+    expect(await find([yt("y", "Gitrepos"), yt("h", "Other", { externalLink: "https://www.youtube.com/@gitrepos_si" })])).toMatchObject({ id: "h" });
+  });
+
+  it("still needs exactly one match, and the configured id", async () => {
+    await expect(find([yt("y", "Gitrepos fans")])).rejects.toThrow(/found 0/);
+    await expect(find([yt("y", "Gitrepos"), yt("z", "gitrepos")])).rejects.toThrow(/found 2/);
+    await expect(find([yt("y", "Gitrepos")], "dddddddddddddddddddddddd")).rejects.toThrow(/config\/channels.json says d/);
+  });
+
+  it("TikTok has no name fallback; its id is set", async () => {
+    await expect(channelFinder(fakeBuffer({ channels: [CHANS[0], chan("t", "tiktok", "Gitrepos")] }).buffer, config("live", "live"), IG)("tiktok")).rejects.toThrow(/found 0/);
+    expect(parseChannelsConfig(channelsJson).tiktok).toMatchObject({ id: "6b2afd5b01be4a856cbb0a47" });
+  });
+});
+
 describe("captions and titles", () => {
   const CAROUSEL = `Hook here: Alpha does things.\n\nBeta does more.\n\n${SOCIAL.cta}\n${SOCIAL.promo}\n\n#opensource #github #ai #developer #free`;
 
@@ -180,6 +207,17 @@ describe("captions and titles", () => {
     expect(withLinksLine("Hook: nice tool.\n\n#ai #github")).toBe(`Hook: nice tool.\n\n${LINKS_LINE}\n\n#ai #github`);
     expect(withLinksLine("Leave a comment on any line. Hyperlinks work too.\n\nComment LINK for it.\n\n#ai")).toContain("Leave a comment on any line. Hyperlinks work too.");
     expect(() => withLinksLine("Comment below with LINK to get it.\n\n#ai")).toThrow(/still asks/);
+  });
+
+  it("without a LINK line, the links line goes above the hashtags however they are laid out", () => {
+    const want = `Hook: nice tool.\n\n${LINKS_LINE}\n\n#ai #github`;
+    expect(withLinksLine("Hook: nice tool.\n#ai #github")).toBe(want);
+    expect(withLinksLine("Hook: nice tool. #ai #github")).toBe(want);
+    expect(withLinksLine("Hook: nice tool.\n\n\n#ai #github")).toBe(want);
+    expect(withLinksLine("Hook.\n\n#ai #github\n\n#rust")).toBe(`Hook.\n\n${LINKS_LINE}\n\n#ai #github\n\n#rust`);
+    expect(withLinksLine("Hook.\n\n#ai #github\nMade by hand")).toBe(`Hook.\n\n${LINKS_LINE}\n\n#ai #github\nMade by hand`);
+    expect(withLinksLine("Fixes issue #12 in C# code.")).toBe(`Fixes issue #12 in C# code.\n\n${LINKS_LINE}`);
+    expect(channelText("youtube", "Hook: nice tool.\n#ai #github").text).toBe(`${want} #shorts`);
   });
 
   it("YouTube: #shorts, no angle brackets, title of whole words up to 100", () => {
@@ -386,8 +424,15 @@ describe("launch posts on TikTok", () => {
       s.db.run("INSERT INTO launch_posts (id, mode, date_uk, slot_at, status, launch_key, company, product, title, source_url, source_label, caption, slide_urls, created_at, updated_at) VALUES (?, ?, ?, '2026-12-22T14:40:00.000Z', ?, ?, 'Claude', 'X', 'Claude just launched X', 'https://a.com/x', 'a.com', ?, ?, '', '')", [id, mode, `2026-12-2${key}`, status, key, `Claude just launched X: it is new.\n\nSource: https://a.com/x\n\n${SOCIAL.cta}\n${SOCIAL.promo}\n\n#ai`, JSON.stringify(["u1", "u2", "u3"])]);
     await add("launch-2026-12-22-x", "live", "SCHEDULED", "2");
     await add("launch-2026-12-22-y", "dry-run", "DRY_RUN", "3");
-    expect(await runLaunchChannels(s.deps(), load)).toBe(0);
-    expect(await runLaunchChannels(s.deps(), load)).toBe(0);
+    // A related repo that may no longer be posted holds it back.
+    await s.db.run(`UPDATE launch_posts SET repos = '[{"id":1,"fullName":"o/r"}]' WHERE id = 'launch-2026-12-22-x'`);
+    expect(await runLaunchChannels(s.deps(), load, async () => 'o/r: content filter: "uncensored"')).toBe(0);
+    expect(b.inputs).toHaveLength(0);
+    const seen: unknown[] = [];
+    const ok = async (repos: unknown) => (seen.push(repos), null);
+    expect(await runLaunchChannels(s.deps(), load, ok)).toBe(0);
+    expect(await runLaunchChannels(s.deps(), load, ok)).toBe(0);
+    expect(seen).toEqual([[{ id: 1, fullName: "o/r" }]]);
     expect(b.inputs).toHaveLength(1);
     expect(b.inputs[0]).toMatchObject({ channelId: IDS.tiktok, dueAt: "2026-12-22T14:40:00.000Z", metadata: { tiktok: { title: "Claude just launched X" } } });
     expect(b.inputs[0].text).toContain(`Source: https://a.com/x\n\n${LINKS_LINE}\n${SOCIAL.promo}`);

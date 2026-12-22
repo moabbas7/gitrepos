@@ -24,6 +24,20 @@ import { emitStatic, ogJobs, sitemapGroups } from "../scripts/emit-static";
 const NOW = new Date("2026-12-13T12:00:00Z");
 const hit = (r: Parameters<typeof contentFilterHit>[0]) => contentFilterHit(r, CONTENT_FILTER);
 
+/** Both were in the 2026-12-22 daily carousel (text as on GitHub that day). */
+const UNCENSORED = {
+  owner: "kesnsandi",
+  name: "Uncensored-AI-Image-Video-Generator",
+  description: "Uncensored AI image & video generator for adults (18+). Design a realistic or anime character, then get photos and short videos of them right in the chat. No GPU, no setup.",
+  topics: ["ai-chatbot", "ai-futa-generator", "nudity", "rule34", "unrestricted-ai"],
+};
+const OPPO = {
+  owner: "GuangYiDing",
+  name: "OPPO-Pad-Mini-macOS-Release",
+  description: "Native macOS 27.3 on OPPO Pad Mini (OPD2515, 8.8-inch 2.5K 144Hz OLED) with iPadOS-grade touch UX, boot images & dual-boot guides",
+  topics: [],
+};
+
 describe("content filter rules (config/social.json)", () => {
   it("the config validates, with exception phrases", () => {
     expect(validateSocialConfig(SOCIAL).errors).toEqual([]);
@@ -59,6 +73,45 @@ describe("content filter rules (config/social.json)", () => {
     expect(hit({ owner: "x", name: "y", description: "Cheat sheet + CS2 cheat" })).toBe("cheat");
   });
 
+  it("adult and uncensored generators (the 2026-12-22 carousel)", () => {
+    expect(hit({ ...UNCENSORED, topics: [] })).toBe("uncensored");
+    expect(hit({ owner: "x", name: "y", description: "Get pictures of your own character. For adults." })).toBe("for adults");
+    expect(hit({ owner: "x", name: "ai-nudify", description: null })).toBe("nudify");
+    expect(hit({ owner: "x", name: "y", description: null, topics: ["rule34"] })).toBe("rule34");
+    // "18+" alone is usually a Node version, and "older adults" isn't adult content.
+    expect(hit({ owner: "x", name: "y", description: "Needs Node 18+ and npm" })).toBeNull();
+    expect(hit({ owner: "x", name: "y", description: "Photo checks for older adults and their families" })).toBeNull();
+  });
+
+  it("download-lure templates", () => {
+    for (const description of [
+      "Free open-source Windows PDF editor to merge, split, rotate, crop, reorder and organize PDF pages with a visual interface.",
+      "Free offline Path of Exile build planner for skill trees, character stats, DPS calculations, items and theorycrafting on Windows.",
+      "Fast, free Windows image viewer with photo browsing, editing, folder management, and optional video playback.",
+      "Treesize Free for Windows 10/11. Scans your drives and folders to show exactly where disk space is being used.",
+      "TFT Unlock Tool v6.2: native 64-bit Windows 10/11 portable x64 build with hot-reloadable JSON",
+      "Trust Wallet Recovery [2026] — Standalone Windows 10/11 (x64) Release, Setup & Config",
+      "DxO PhotoLab 10 desktop build alternative access tool with streamlined setup",
+      "Keyshot Pro 2025, Keyshot Pro 2025 Windows, Keyshot Pro 2025, KeyShot Pro 2025",
+    ]) expect(hit({ owner: "x", name: "y", description }), description).toMatch(/^lure template/);
+    expect(hit({ owner: "x", name: "y", description: "Some DAW, free full version" })).toBe("free full version");
+  });
+
+  it("leaves real Windows apps alone", () => {
+    for (const description of [
+      "Free (libre) font editor for Windows, Mac OS X and GNU+Linux",
+      "Free AI website builder for Windows, Mac and Linux. Release notes and downloads.",
+      "Free, open-source AI Office suite: Docs, Sheets, Slides. Windows and macOS.",
+      "Free and open-sourced terminal/ssh/sftp client(Linux, Mac, Windows, Android)",
+      "Free Blender MCP server and add-on: 741 typed tools, on Windows, macOS and Linux",
+      "A free, open-source Windows desktop organizer with native-feeling WinUI 3 widgets.",
+      "Floating smart widget dock and taskbar replacement for Windows 10/11 (Tauri v2 + React)",
+      "Fast, small, portable, no dependencies",
+    ]) expect(hit({ owner: "x", name: "y", description }), description).toBeNull();
+    // From a long-standing account with source and signed releases: allowed on purpose (2026-12-22).
+    expect(hit(OPPO)).toBeNull();
+  });
+
   it("filters topic slugs on their own", () => {
     for (const t of ["cheat", "aimbot", "mod-menu", "roblox-script", "nsfw"]) expect(topicFilterHit(t, CONTENT_FILTER)).not.toBeNull();
     for (const t of ["cheatsheet", "anti-cheat", "cheat-sheet", "ai", "cli"]) expect(topicFilterHit(t, CONTENT_FILTER)).toBeNull();
@@ -74,6 +127,8 @@ describe("content filter rules (config/social.json)", () => {
     } satisfies Candidate;
     expect(ineligibleReason(c, CONTENT_FILTER)).toBeNull();
     expect(ineligibleReason({ ...c, description: "CS2 cheat" }, CONTENT_FILTER)).toMatch(/content filter/);
+    expect(ineligibleReason({ ...c, ...UNCENSORED }, CONTENT_FILTER)).toBe('content filter: "uncensored"');
+    expect(ineligibleReason({ ...c, ...OPPO }, CONTENT_FILTER)).toBeNull();
   });
 });
 
@@ -92,8 +147,11 @@ const REPOS: Row[] = [
   { id: 7, owner: "fine", name: "score-three", description: "A small library", topics: ["cli"], spam_score: 3 },
   { id: 8, owner: "pinned", name: "nsfw-art", description: "AI NSFW art generator", topics: ["cli"] },
   { id: 9, owner: "spam", name: "is-spam", description: "Hidden by the spam guard", topics: ["cli"], is_spam: 1, spam_score: 8 },
+  { id: 10, ...UNCENSORED },
+  { id: 11, ...OPPO },
+  { id: 12, owner: "quartzdev666", name: "windows-pdf-editor", description: "Free open-source Windows PDF editor to merge, split, rotate and crop PDF pages." },
 ];
-const SHOWN = [1, 4, 5, 6, 7];
+const SHOWN = [1, 4, 5, 6, 7, 11];
 const KEPT_OFF = REPOS.filter((r) => !SHOWN.includes(r.id));
 const DIGEST_ONLY = { id: 99, owner: "gone", name: "casino-royale-bot", description: "Online casino bot" };
 
@@ -178,14 +236,14 @@ describe("site-wide filter, end to end", () => {
   it("repo pages: only clean, exception and allowed repos are built (pins don't override the filter)", () => {
     expect(ids(content.repos)).toEqual(SHOWN);
     for (const r of KEPT_OFF) expect(site.repoByPath.has(`${r.owner}/${r.name}`.toLowerCase())).toBe(false);
-    expect(content.pages.filtered.ids).toEqual(new Set([2, 8]));
-    expect(content.contentFiltered).toBe(3); // 2, 8 + the digest-only repo
+    expect(content.pages.filtered.ids).toEqual(new Set([2, 8, 10, 12]));
+    expect(content.contentFiltered).toBe(5); // 2, 8, 10, 12 + the digest-only repo
   });
 
   it("rankings and /lists: hidden repos removed, ranks renumbered", () => {
     for (const r of content.rankings) {
       expect(ids(r.items)).toEqual(SHOWN);
-      expect(r.items.map((i) => i.rank)).toEqual([1, 2, 3, 4, 5]);
+      expect(r.items.map((i) => i.rank)).toEqual(SHOWN.map((_, i) => i + 1));
     }
     const list = JSON.parse(readFileSync(join(out, "lists/trending-week-all.json"), "utf8")) as { items: RepoCardData[] };
     expect(ids(list.items)).toEqual(SHOWN);

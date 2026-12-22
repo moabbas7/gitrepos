@@ -1,6 +1,7 @@
 /**
  * Finds the TikTok or YouTube channel in Buffer by service + exact handle, in the organisation that
- * has the Instagram channel. Anything but exactly one match is an error.
+ * has the Instagram channel. Buffer shows YouTube by its name without a handle, so a configured
+ * `name` is the fallback when no channel has the handle. Anything but exactly one match is an error.
  */
 import type { BufferClient } from "@/lib/social/buffer";
 import type { ChannelName, ChannelSettings } from "./config";
@@ -31,6 +32,9 @@ function linkHandle(url: string | null): string {
 export const matchesHandle = (c: Pick<FoundChannel, "name" | "displayName" | "externalLink">, handle: string) =>
   [norm(c.name), norm(c.displayName ?? ""), linkHandle(c.externalLink)].includes(norm(handle));
 
+/** Exact name or display name, ignoring case. */
+const matchesName = (c: Pick<FoundChannel, "name" | "displayName">, name: string) => [norm(c.name), norm(c.displayName ?? "")].includes(norm(name));
+
 /** All channels of the organisation that has the Instagram channel. */
 export async function organisationChannels(client: Pick<BufferClient, "gql">, instagramId: string): Promise<FoundChannel[]> {
   const acc = await client.gql<{ account: { organizations: { id: string }[] } }>("query { account { organizations { id } } }");
@@ -44,12 +48,13 @@ export async function organisationChannels(client: Pick<BufferClient, "gql">, in
   throw new Error(`the Instagram channel ${instagramId} is in no Buffer organisation, so there is nowhere to look for the others`);
 }
 
-export function pickChannel(all: readonly FoundChannel[], service: ChannelName, want: Pick<ChannelSettings, "handle" | "id">): FoundChannel {
+export function pickChannel(all: readonly FoundChannel[], service: ChannelName, want: Pick<ChannelSettings, "handle" | "name" | "id">): FoundChannel {
   const same = all.filter((c) => c.service === service);
-  const hits = same.filter((c) => matchesHandle(c, want.handle));
+  const byHandle = same.filter((c) => matchesHandle(c, want.handle));
+  const hits = !byHandle.length && want.name ? same.filter((c) => matchesName(c, want.name!)) : byHandle;
   if (hits.length !== 1) {
     const seen = same.map((c) => `${c.name}${c.displayName && c.displayName !== c.name ? ` ("${c.displayName}")` : ""}`).join(", ");
-    throw new Error(`expected exactly one ${service} channel @${want.handle} in Buffer, found ${hits.length} (${service} channels there: ${seen || "none"})`);
+    throw new Error(`expected exactly one ${service} channel @${want.handle}${want.name ? ` (or named "${want.name}")` : ""} in Buffer, found ${hits.length} (${service} channels there: ${seen || "none"})`);
   }
   if (want.id && hits[0].id !== want.id) throw new Error(`Buffer's ${service} channel @${want.handle} is ${hits[0].id}, but config/channels.json says ${want.id}`);
   return hits[0];

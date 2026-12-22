@@ -33,6 +33,7 @@ import { THEMES, type Theme } from "@/lib/social/themes";
 import type { SocialRepo } from "@/lib/social/types";
 import { STORY, type StoryConfig } from "@/lib/story/config";
 import { renderStory, storyText, storyVariant } from "@/lib/story/slides";
+import { recheckReason } from "./social";
 import { GitHub } from "./lib/github";
 import { runJob, type JobContext, type JobStatus } from "./lib/job-run";
 import { requestDeployOnlyRebuild } from "./lib/rebuild";
@@ -414,10 +415,11 @@ async function cli() {
   });
   // TikTok gets launch posts too (never the Story), apart from Instagram's.
   if (launches.sends) {
-    await part("extras:channels", "Launch posts: TikTok", launches, async (_ctx, d) => {
+    await part("extras:channels", "Launch posts: TikTok", launches, async (ctx, d) => {
+      const gh = new GitHub({ log: ctx.log });
       d.report(`Modes: ${modesLine({ cfg: CHANNELS })}.`);
       const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
-      return (await runLaunchChannels({ db: d.db, now, sleep, buffer: d.buffer, cfg: CHANNELS, find: channelFinder(d.buffer, CHANNELS, channelId), report: d.report }, loadSlides)) === 0;
+      return (await runLaunchChannels({ db: d.db, now, sleep, buffer: d.buffer, cfg: CHANNELS, find: channelFinder(d.buffer, CHANNELS, channelId), report: d.report }, loadSlides, (repos) => recheckReason(ctx.db, { hist: {}, cache: {} }, gh, repos, now()))) === 0;
     });
   }
   process.exitCode = results.some((s) => s === "failed" || s === "partial") ? 1 : 0;

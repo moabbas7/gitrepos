@@ -90,6 +90,16 @@ describe("re-check before pushing", () => {
     expect(await recheckReason(d, { hist: {}, cache: { ...freshCache([1, 2]), ...stale } }, null, repos, NOW)).toMatch(/no fresh spam verdict/);
   });
 
+  it("applies the content filter again: the 2026-12-22 adult generator is refused, the OPPO port isn't", async () => {
+    const d = db();
+    await addRepo(d, 1, { owner: "kesnsandi", name: "Uncensored-AI-Image-Video-Generator", full_name: "kesnsandi/uncensored-ai-image-video-generator", description: "Uncensored AI image & video generator for adults (18+)." });
+    await addRepo(d, 2, { owner: "GuangYiDing", name: "OPPO-Pad-Mini-macOS-Release", full_name: "guangyiding/oppo-pad-mini-macos-release", description: "Native macOS 27.3 on OPPO Pad Mini with iPadOS-grade touch UX, boot images & dual-boot guides" });
+    const data = { hist: {}, cache: freshCache([1, 2]) };
+    const oppo = { id: 2, fullName: "GuangYiDing/OPPO-Pad-Mini-macOS-Release" };
+    expect(await recheckReason(d, data, null, [oppo], NOW)).toBeNull();
+    expect(await recheckReason(d, data, null, [oppo, { id: 1, fullName: "kesnsandi/Uncensored-AI-Image-Video-Generator" }], NOW)).toBe('kesnsandi/Uncensored-AI-Image-Video-Generator: content filter: "uncensored"');
+  });
+
   it("an 'allow' entry lets a hand-checked repo through", async () => {
     const d = db();
     await addRepo(d, 1);

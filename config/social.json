@@ -33,9 +33,12 @@
   "moneyWords": ["monetize", "monetise", "monetization", "monetisation", "revenue", "income", "earn", "earning", "earnings", "profit", "trading", "trader", "freelance", "freelancer", "freelancing", "invoice", "invoicing", "payments", "billing", "side project", "side hustle", "e-commerce", "ecommerce", "shopify", "affiliate", "sell", "selling", "saas boilerplate", "stripe"],
   "contentFilter": [
     "nsfw", "hentai", "porn", "porno", "xxx", "onlyfans", "nude", "nudes", "erotic", "sex", "adult-content",
+    "uncensored", "nudify", "nudity", "undress", "deepnude", "rule34", "futa", "futanari", "jav", "pornhub", "xvideos", "ai girlfriend",
+    "for adults", "adults only", "adult only", "18+ only", "pour adultes", "adult videos", "adult images",
     "casino", "gambling", "betting", "slot machine",
     "crack", "cracked", "keygen", "warez", "piracy", "pirated", "cheat", "cheats", "aimbot", "injector", "executor", "mod menu", "wallhack", "free robux", "unlocker", "license bypass", "activator", "lossless scaling",
     "spoofer", "hwid spoofer", "keyless", "script hub", "roblox script", "free download full version",
+    "activators", "activation scripts", "cracks", "free full version", "full version download", "preactivated", "pre activated", "seed phrase checker", "frp bypass",
     "stealer", "infostealer", "keylogger", "ransomware builder", "botnet", "remote access trojan", "rat tool", "booter", "stresser", "credential stealer", "crypter"
   ],
   "contentFilterExceptions": [

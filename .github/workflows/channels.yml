@@ -28,6 +28,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
+      GITHUB_TOKEN: ${{ secrets.GH_PAT || github.token }}
       GDRIVE_SA_KEY: ${{ secrets.GDRIVE_SA_KEY }}
       GDRIVE_REELS_FOLDER_ID: ${{ vars.GDRIVE_REELS_FOLDER_ID }}
       GDRIVE_REELS_LOG_FILE_ID: ${{ vars.GDRIVE_REELS_LOG_FILE_ID }}

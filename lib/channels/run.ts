@@ -69,14 +69,23 @@ export async function runCarouselChannels(d: ChannelDeps, posts: readonly PostRo
   return bad;
 }
 
-/** Launch posts are built and scheduled in the same run, so this picks up the one just prepared. */
-export async function runLaunchChannels(d: ChannelDeps, load: LoadSlides): Promise<number> {
+/**
+ * Launch posts are built and scheduled in the same run, so this picks up the one just prepared. A
+ * retry can come an hour later, so `recheck` looks at the related repos again before sending.
+ */
+export async function runLaunchChannels(d: ChannelDeps, load: LoadSlides, recheck: (repos: PostRow["repos"]) => Promise<string | null>): Promise<number> {
   let bad = await settleChannels(d, ["launch"]);
   if (d.cfg.tiktok.mode !== "live") return bad;
   const rows = await d.db.all<LaunchRow>("SELECT * FROM launch_posts WHERE mode = 'live' AND slot_at > ? AND status NOT IN ('PREPARING', 'DRY_RUN') AND caption IS NOT NULL AND slide_urls <> '[]' ORDER BY slot_at", [d.now().toISOString()]);
   for (const l of rows) {
     try {
       if (!(await wantsPost(d, l.id, "tiktok"))) continue;
+      const repos = JSON.parse(l.repos) as PostRow["repos"];
+      const why = repos.length ? await recheck(repos) : null;
+      if (why) {
+        d.report(`- \`${l.id}\`: not posted to TikTok (${why})`);
+        continue;
+      }
       const r = await sendToChannel(d, {
         postId: l.id,
         kind: "launch",

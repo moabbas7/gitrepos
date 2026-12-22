@@ -45,7 +45,7 @@ Want your repo or product promoted next? DM us now.
 6. **No URLs** in the caption. Instagram doesn't link them, and the CTA covers it.
 
 **TikTok and YouTube** get the same caption, changed by code (`lib/channels/copy.ts`), so nothing extra has to be written:
-- The CTA line becomes `All links: gitrepos.dpdns.org/latest`. The promo line and the hashtags stay.
+- The CTA line becomes `All links: gitrepos.dpdns.org/latest`. The promo line and the hashtags stay. A caption without a CTA line gets the links line above its hashtags.
 - TikTok's photo title is the post's title, or the first caption line (max 90 characters). Its last slide says "All links: gitrepos.dpdns.org/latest".
 - YouTube's title is the first caption line, cut at a whole word (max 100 characters), and `#shorts` is added. A reel's first line should therefore make sense on its own.
 - A reel video shouldn't say "Comment LINK" on screen: that can't be changed for TikTok and YouTube.
@@ -90,7 +90,7 @@ Want your repo or product promoted next? DM us now.
 ## 5. What we never post
 
 - **Repos that fail the guard:** spam-hidden (score ≥ 6), review band (4–5), unscored, or on the blocklist.
-- **Repos matching the content filter** (`config/social.json` → `contentFilter`): adult, gambling, cheats and cracks, pirated paid software.
+- **Repos matching the content filter** (`config/social.json` → `contentFilter`, plus the lure templates in `lib/content-filter.ts`): adult and uncensored AI, gambling, cheats and cracks, pirated paid software, download lures.
 - **Repos without a usable summary:** no AI summary, and a description that is under 4 words or mostly characters our fonts can't draw.
 - **Recent repos:** a repo posted in the last 14 days, except in the Friday recap. A repo is never used twice on the same day.
 

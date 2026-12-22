@@ -9,6 +9,8 @@ export interface ChannelSettings {
   mode: ChannelMode;
   /** Without the @. */
   handle: string;
+  /** The channel's name in Buffer, matched exactly when no channel there shows the handle. */
+  name?: string;
   /** Buffer channel id once known; the handle must still match. */
   id: string | null;
 }
@@ -29,6 +31,7 @@ export function parseChannelsConfig(raw: unknown): ChannelsConfig {
     }
     if (s.mode !== "draft" && s.mode !== "live") errors.push(`${name}.mode must be "draft" or "live" (got ${JSON.stringify(s.mode)})`);
     if (typeof s.handle !== "string" || !/^[A-Za-z0-9._-]+$/.test(s.handle)) errors.push(`${name}.handle must be a handle without @`);
+    if (s.name !== undefined && (typeof s.name !== "string" || !s.name.trim())) errors.push(`${name}.name must be the channel's name in Buffer, or left out`);
     if (s.id !== null && !/^[0-9a-f]{24}$/.test(String(s.id))) errors.push(`${name}.id must be null or a Buffer channel id`);
   }
   const max = c?.tiktok?.maxImages;

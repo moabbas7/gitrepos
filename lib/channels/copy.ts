@@ -23,9 +23,22 @@ export function wholeWords(s: string, max: number): string {
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const isTagLine = (l: string) => /^#\S+(\s+#\S+)*$/.test(l.trim());
 
+/** Adds the links line as its own paragraph above the first hashtags, or at the end without any. */
+function addLinksLine(text: string): string {
+  const lines = text.split("\n");
+  let at = lines.findIndex(isTagLine);
+  if (at < 0) {
+    // Hashtags at the end of the last sentence: they move to their own line.
+    const inline = /^(.*?\S)\s+(#\S+(?:\s+#\S+)*)$/.exec(lines[lines.length - 1]);
+    if (inline) lines.splice(-1, 1, inline[1], inline[2]);
+    at = inline ? lines.length - 1 : lines.length;
+  }
+  return [lines.slice(0, at).join("\n").trimEnd(), LINKS_LINE, lines.slice(at).join("\n")].filter(Boolean).join("\n\n");
+}
+
 /**
  * The caption with its "Comment LINK ..." sentence (or the reel's own keyword) replaced by the links
- * line, or the links line added above the hashtags when there is none. Throws if a prompt to comment
+ * line, or the links line added above the hashtags (wherever they start) when there is none. Throws if a prompt to comment
  * for the link is still there.
  */
 export function withLinksLine(caption: string, keyword: string | null = null): string {
@@ -38,12 +51,7 @@ export function withLinksLine(caption: string, keyword: string | null = null): s
     used = true;
     return LINKS_LINE;
   });
-  if (!used) {
-    const parts = out.split("\n\n");
-    const at = isTagLine(parts[parts.length - 1]) ? parts.length - 1 : parts.length;
-    parts.splice(at, 0, LINKS_LINE);
-    out = parts.join("\n\n");
-  }
+  if (!used) out = addLinksLine(out);
   if (new RegExp(`\\b[Cc]omment\\b[^\\n]*(?<![\\p{L}\\p{N}])(?:${words})(?![\\p{L}\\p{N}])`, "u").test(out)) {
     throw new Error("the caption still asks people to comment for the link");
   }
