@@ -14,7 +14,7 @@ import { pushOnce, settleExtra } from "@/lib/extras/push";
 import { claimExtra, getExtra, openExtras, reclaimable, updateExtra, type ExtrasMode, type ExtrasRow, type ExtrasTable, type LaunchRow } from "@/lib/extras/store";
 import type { Db } from "@/lib/db/types";
 import { LAUNCHES, type LaunchesConfig, type Source } from "@/lib/launches/config";
-import { launchCaption, launchCopy, launchTitle, validateLaunchCaption, type LaunchCopy } from "@/lib/launches/copy";
+import { LAUNCH_HASHTAGS, launchCaption, launchCopy, launchTitle, validateLaunchCaption, type LaunchCopy } from "@/lib/launches/copy";
 import { inCheckHours, judge, launchId, launchKey, launchSlot, rankLaunches, ruleReject, sameLaunch } from "@/lib/launches/detect";
 import { articleText, fetchText, readSource, type FeedItem } from "@/lib/launches/feeds";
 import { renderLaunch } from "@/lib/launches/slides";
@@ -22,7 +22,7 @@ import { priceLabel } from "@/lib/promote/currency";
 import reelsJson from "@/config/reels.json";
 import { ReelBuffer } from "@/lib/reels/buffer-video";
 import { SITE_URL } from "@/lib/site";
-import { allowedTags, pickHashtags } from "@/lib/social/caption";
+import { allowedTags } from "@/lib/social/caption";
 import { CONTENT_FILTER, SOCIAL } from "@/lib/social/config";
 import { ukDay, ukParts, ukToUtc } from "@/lib/social/schedule";
 import { pickRepos } from "@/lib/social/select";
@@ -179,9 +179,7 @@ export async function buildLaunch(
   const { copy, dropped } = await launchCopy({ company: cfg.companies.find((c) => c.name === l.company)!, product: l.product, title: l.title, text, official: !!l.source.official }, d.gemini);
   if (!copy) return { error: `not enough checked facts (${dropped.slice(0, 2).join("; ") || "source too short"})` };
   const repos = await d.related(l.company, copy.product).catch(() => []);
-  // Hashtags are scored on the post's own text plus the related repos.
-  const self = { ...({} as SocialRepo), id: 0, owner: l.company, name: copy.product, description: [copy.what, ...copy.features].join(" "), summary: null, topics: ["ai"], language: null };
-  const caption = launchCaption(copy, { url: l.url, repos, hashtags: pickHashtags([self, ...repos], SOCIAL.hashtags), cta: SOCIAL.cta, promo: SOCIAL.promo });
+  const caption = launchCaption(copy, { url: l.url, repos, hashtags: LAUNCH_HASHTAGS, cta: SOCIAL.cta, promo: SOCIAL.promo });
   const errors = validateLaunchCaption(caption, { url: l.url, cta: SOCIAL.cta, promo: SOCIAL.promo, allowedTags: allowedTags(SOCIAL.hashtags), title: launchTitle(copy) });
   if (errors.length) return { error: `caption broke the guide: ${errors.join("; ")}` };
   const { pngs, altTexts } = await renderLaunch({ copy, at: l.at, sourceLabel: l.source.label, repos, handle: SOCIAL.handle, price: priceLabel("story", "GBP"), site: SITE_URL }, d.avatarFetch);

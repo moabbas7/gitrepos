@@ -9,6 +9,7 @@ import { formatPrice, PRICES, priceLabel } from "@/lib/promote/currency";
 import { ReelBuffer } from "@/lib/reels/buffer-video";
 import { BUFFER_URL, UPLOAD_URL } from "@/lib/social/buffer";
 import { parseStoryConfig } from "@/lib/story/config";
+import type { SocialRepo } from "@/lib/social/types";
 import { renderStory, STORY_VARIANTS, storyText, storyVariant } from "@/lib/story/slides";
 import { runLaunches, runStory, settleTable, type LaunchDeps } from "../jobs/extras";
 
@@ -239,6 +240,15 @@ describe("launch posts", () => {
     expect(b.inputs.map((i) => i.dueAt)).toEqual(["2026-12-22T13:30:00.000Z", "2026-12-23T09:00:00.000Z"]);
     const live = await liveLaunchesBetween(db, new Date("2026-12-20"), new Date("2026-12-30"));
     expect(live.map((l) => [l.source_url, l.source_label])).toEqual([[VOYAGER, "openai.com"], ["https://openai.com/index/atlas-mini", "openai.com"]]);
+  });
+
+  it("uses the launch hashtags, whatever language the related repos are in", async () => {
+    const b = fakeBuffer();
+    const { d } = launchSetup("2026-12-22T13:00:00Z", b.buffer, { "openai-news": official });
+    const repo = { id: 1, owner: "a", name: "b", description: "A tool", summary: null, topics: [], language: "TypeScript", avatarUrl: null, stars: 10, spark: [] } as unknown as SocialRepo;
+    expect(await runLaunches({ ...d, related: async () => [repo] }, LAUNCHES, "live")).toMatchObject({ posted: true });
+    expect(String(b.inputs[0].text)).toContain("Related on GitHub: a/b");
+    expect(String(b.inputs[0].text).split("\n\n").at(-1)).toBe("#opensource #github #ai #developer #coding");
   });
 
   it("the same launch from another source is not a second post", async () => {

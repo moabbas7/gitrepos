@@ -3,7 +3,8 @@
  *  1. ruleReject: cheap rules that drop rumours, leaks, opinion, funding, customer stories, guides
  *     and anything that doesn't name one of our companies in its title.
  *  2. judge: Gemini says whether it is a big launch and names the product with a quote that must be
- *     in the source word for word. Without Gemini only an official "Introducing …" title passes;
+ *     in the source word for word. A product the title doesn't name is asked for once more; an
+ *     official "Introducing X" title then names it itself. Without Gemini only an official "Introducing …" title passes;
  *     anything else waits for the next check.
  */
 import { geminiText, type GeminiOptions } from "@/jobs/lib/summary";
@@ -93,29 +94,72 @@ const JUDGE = [
   'Answer with JSON only: {"launch": true|false, "big": true|false, "kind": "model"|"product"|"feature", "product": "the exact product name as written in the item, at most 48 characters", "quote": "one sentence or part of a sentence copied word for word from the item that says it launched and contains the product name", "reason": "a few words"}',
 ].join("\n");
 
+type Answer = { launch: boolean; big?: unknown; kind?: unknown; product?: unknown; quote?: unknown; reason?: unknown };
+
+/** X from an official "Introducing X …" title, or null. */
+function titleProduct(title: string, source: Source, companies: readonly Company[], lead = /^(?:introducing|announcing)\s/i): string | null {
+  if (!source.official || !lead.test(title)) return null;
+  const m = /^\w+\s+(.+?)(?:,|:| with | now | for | in | and more|$)/i.exec(title);
+  return m && okProduct(m[1], companies) ? m[1].trim() : null;
+}
+
+const answerWhy = (a: Answer) => (typeof a.reason === "string" ? a.reason.slice(0, 160) : "");
+const answerKind = (a: Answer): LaunchKind => ((LAUNCH_KINDS as readonly unknown[]).includes(a.kind) ? (a.kind as LaunchKind) : "feature");
+
+/** The verdict when Gemini says it isn't a big launch, else null. */
+function refusal(a: Answer): Verdict | null {
+  if (!a.launch) return { verdict: "no", reason: answerWhy(a) || "not a launch" };
+  if (a.big !== true) return { verdict: "no", reason: `minor: ${answerWhy(a)}` };
+  return null;
+}
+
 export async function judge(item: FeedItem, source: Source, text: string, companies: readonly Company[], gemini: GeminiOptions = {}): Promise<Verdict> {
   const company = source.official ? companies.find((c) => c.name === source.official)! : companyIn(item.title, companies);
   if (!company) return { verdict: "no", reason: "names none of our companies" };
   const full = [item.title, item.summary, text].filter(Boolean).join("\n");
-  const res = await geminiText(JUDGE, `Company: ${company.aliases.join(" / ")}\nPublished by: ${source.label}${source.official ? " (official)" : " (news site)"}\n\nItem:\n${full.slice(0, 6000)}`, gemini);
-  const j = res.text ? parseJson<{ launch?: unknown; big?: unknown; kind?: unknown; product?: unknown; quote?: unknown; reason?: unknown }>(res.text) : null;
-  if (!j || typeof j.launch !== "boolean") {
+  const prompt = `Company: ${company.aliases.join(" / ")}\nPublished by: ${source.label}${source.official ? " (official)" : " (news site)"}\n\nItem:\n${full.slice(0, 6000)}`;
+  const ask = async (note = ""): Promise<{ a: Answer | null; reason: string }> => {
+    const res = await geminiText(JUDGE, note ? `${note}\n\n${prompt}` : prompt, gemini);
+    const j = res.text ? parseJson<Answer>(res.text) : null;
+    return { a: j && typeof j.launch === "boolean" ? j : null, reason: res.reason ?? "gemini gave no usable answer" };
+  };
+  const quoteOk = (a: Answer) => quoted(a.quote, full) && normText(String(a.quote)).includes(normText(String(a.product)));
+
+  const first = await ask();
+  if (!first.a) {
     // No usable answer. Only an official "Introducing X" is clear enough on its own.
-    const m = source.official ? /^(?:introducing|announcing)\s+(.+?)(?:,|:| with | now | for | in | and more|$)/i.exec(item.title) : null;
-    if (m && okProduct(m[1], companies)) return { verdict: "launch", company: company.name, product: m[1].trim(), kind: "product", reason: `official title (${res.reason ?? "gemini gave no usable answer"})` };
-    return { verdict: "retry", reason: res.reason ?? "gemini gave no usable answer" };
+    const product = titleProduct(item.title, source, companies);
+    if (product) return { verdict: "launch", company: company.name, product, kind: "product", reason: `official title (${first.reason})` };
+    return { verdict: "retry", reason: first.reason };
   }
-  const why = typeof j.reason === "string" ? j.reason.slice(0, 160) : "";
-  if (!j.launch) return { verdict: "no", reason: why || "not a launch" };
-  if (j.big !== true) return { verdict: "no", reason: `minor: ${why}` };
-  if (!okProduct(j.product, companies)) return { verdict: "no", reason: "no clear product name" };
+  let a = first.a;
+  const no = refusal(a);
+  if (no) return no;
+  if (!okProduct(a.product, companies)) return { verdict: "no", reason: "no clear product name" };
+
   // The item must be about this product, not mention it: its own title names it.
   const title = productTokens(item.title, []);
-  if (!productTokens(j.product, companies).some((t) => title.includes(t))) return { verdict: "no", reason: `the title doesn't name ${j.product}` };
-  if (!quoted(j.quote, full) || !normText(String(j.quote)).includes(normText(j.product))) return { verdict: "retry", reason: "launch quote is not in the source word for word" };
-  if (RUMOUR.test(String(j.quote))) return { verdict: "no", reason: "the source only says it is planned or rumoured" };
-  const kind = (LAUNCH_KINDS as readonly unknown[]).includes(j.kind) ? (j.kind as LaunchKind) : "feature";
-  return { verdict: "launch", company: company.name, product: j.product.trim(), kind, reason: why };
+  const inTitle = (p: string) => productTokens(p, companies).some((t) => title.includes(t));
+  if (!inTitle(a.product)) {
+    // Gemini may have picked another product from the text: ask once more, for the title's one.
+    const wrong = `the title doesn't name ${a.product}`;
+    const again = await ask(`An earlier answer named the product "${a.product}", which is not in the title. Name the product the title is about, using words that appear in the title, with a quote that contains that name.\nTitle: ${item.title}`);
+    const noAgain = again.a && refusal(again.a);
+    if (noAgain) return noAgain;
+    const named = !!again.a && okProduct(again.a.product, companies) && inTitle(again.a.product);
+    if (again.a && RUMOUR.test(String(again.a.quote))) return { verdict: "no", reason: "the source only says it is planned or rumoured" };
+    if (!named || !quoteOk(again.a!)) {
+      // Gemini called it a big launch, and an official "Introducing X" title names X itself.
+      const product = titleProduct(item.title, source, companies, /^introducing\s/i);
+      if (product) return { verdict: "launch", company: company.name, product, kind: answerKind(again.a ?? a), reason: `product named by the official title (${wrong})` };
+      if (!again.a) return { verdict: "retry", reason: `${wrong}; asked again: ${again.reason}` };
+      if (!named) return { verdict: "no", reason: wrong };
+    }
+    a = again.a!;
+  }
+  if (!quoteOk(a)) return { verdict: "retry", reason: "launch quote is not in the source word for word" };
+  if (RUMOUR.test(String(a.quote))) return { verdict: "no", reason: "the source only says it is planned or rumoured" };
+  return { verdict: "launch", company: company.name, product: String(a.product).trim(), kind: answerKind(a), reason: answerWhy(a) };
 }
 
 // ---------------------------------------------------------------------------

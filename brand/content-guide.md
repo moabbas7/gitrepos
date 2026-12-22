@@ -53,6 +53,7 @@ Want your repo or product promoted next? DM us now.
   - Each candidate scores one point per repo in the post whose language, topics or description match its triggers.
   - The top 3 win, with ties broken by list order.
   - Missing places are filled from `hashtags.fill` (`#developer #free #coding`).
+- **Launch posts (§7)** always use `#opensource #github #ai #developer #coding`, never language tags.
 - Gemini never writes hashtags.
 
 ## 4. Slides
@@ -108,7 +109,7 @@ One theme a day, in this order, never the same one two days running. Topics, wor
 
 One extra carousel, at most once a day, when Claude/Anthropic, OpenAI or Canva launches something big. Sources and times: `config/launches.json`.
 
-- **Only real launches:** a new product, model or major feature that is out now (beta counts). No rumours, leaks, "reportedly", plans, opinion, funding, customer stories or settings changes. The item's own title must name the product, and a news article must also name the company.
+- **Only real launches:** a new product, model or major feature that is out now (beta counts). No rumours, leaks, "reportedly", plans, opinion, funding, customer stories or settings changes. The item's own title must name the product (if Gemini names another one it is asked once more, then an official "Introducing X" title counts as naming X), and a news article must also name the company.
 - **Facts only from the source (must):** every line is backed by a word-for-word quote from the announcement, and its numbers and names must be in the source. Anything else is dropped. With fewer than 2 checked features there is no post.
 - **Slides:** cover "Claude just launched X" · what it is · key features (2–4) · how to try it · related repos (only if some pass §5) · CTA. Text only: no company logos or screenshots.
 - **Caption:** the same facts, then `Source: <link>` (plain text, the only URL allowed), the CTA and promo line, 5 hashtags.

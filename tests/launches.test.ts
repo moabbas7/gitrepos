@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import launchesJson from "@/config/launches.json";
 import { LAUNCHES, parseLaunchesConfig, type Source } from "@/lib/launches/config";
-import { HOW_FALLBACK, launchCaption, launchCopy, lineErrors, shortProduct, validateLaunchCaption } from "@/lib/launches/copy";
+import { HOW_FALLBACK, LAUNCH_HASHTAGS, launchCaption, launchCopy, lineErrors, shortProduct, validateLaunchCaption } from "@/lib/launches/copy";
 import { companyIn, judge, launchKey, launchSlot, quoted, rankLaunches, ruleReject, sameLaunch } from "@/lib/launches/detect";
 import { articleText, cleanUrl, parseAnthropicNews, parseFeed, readSource, type FeedItem } from "@/lib/launches/feeds";
 import { renderLaunch } from "@/lib/launches/slides";
@@ -120,6 +120,53 @@ describe("judging", () => {
   });
 });
 
+describe("a product the title doesn't name", () => {
+  const voyager = parseFeed(fx("openai.xml"), "openai-news")[0];
+  const text = "OpenAI Voyager is a new program for companies and researchers. It gives access to GPT-Ada, our most capable model.";
+  const ada = { launch: true, big: true, kind: "product", product: "GPT-Ada", quote: "It gives access to GPT-Ada, our most capable model", reason: "new program" };
+  const right = { ...ada, product: "OpenAI Voyager", quote: "OpenAI Voyager is a new program for companies and researchers" };
+  /** Answers in order; null is a 503. */
+  const run = async (answers: unknown[], i = voyager, s = src("openai-news")) => {
+    const prompts: string[] = [];
+    const fetchImpl = (async (_url: string, init: RequestInit) => {
+      prompts.push(String(init.body));
+      const a = answers[prompts.length - 1];
+      return a ? new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(a) }] } }] })) : new Response("", { status: 503 });
+    }) as unknown as typeof fetch;
+    return { v: await judge(i, s, text, LAUNCHES.companies, { apiKey: "k", fetchImpl }), prompts };
+  };
+
+  it("asks once more for the title's product: Introducing OpenAI Voyager, named GPT-Ada", async () => {
+    const { v, prompts } = await run([ada, right]);
+    expect(v).toMatchObject({ verdict: "launch", company: "OpenAI", product: "OpenAI Voyager", reason: "new program" });
+    expect(prompts).toHaveLength(2);
+    expect(prompts[0]).not.toContain("words that appear in the title");
+    expect(prompts[1]).toContain("words that appear in the title");
+  });
+
+  it("takes the name from an official Introducing title when the second answer doesn't help", async () => {
+    for (const second of [ada, null, { ...right, quote: "an invented quote about OpenAI Voyager" }]) {
+      const { v, prompts } = await run([ada, second]);
+      expect(v).toMatchObject({ verdict: "launch", product: "OpenAI Voyager", reason: expect.stringMatching(/official title/) });
+      expect(prompts).toHaveLength(2);
+    }
+  });
+
+  it("still rejects when the second answer says it isn't a launch, is minor or only planned", async () => {
+    expect((await run([ada, { ...right, launch: false }])).v.verdict).toBe("no");
+    expect((await run([ada, { ...right, big: false }])).v.verdict).toBe("no");
+    expect((await run([ada, { ...right, quote: "OpenAI Voyager is coming soon" }])).v).toMatchObject({ verdict: "no", reason: expect.stringMatching(/planned/) });
+  });
+
+  it("never takes the name from a news site's title or another official title", async () => {
+    const news = { ...voyager, title: "Introducing OpenAI Voyager" };
+    expect((await run([ada, ada], news, src("techcrunch-ai"))).v).toMatchObject({ verdict: "no", reason: "the title doesn't name GPT-Ada" });
+    expect((await run([ada, ada], { ...voyager, title: "Meet OpenAI Voyager" })).v.verdict).toBe("no");
+    expect((await run([ada, null], { ...voyager, title: "Meet OpenAI Voyager" })).v.verdict).toBe("retry");
+    expect((await run([ada, right], news, src("techcrunch-ai"))).v).toMatchObject({ verdict: "launch", product: "OpenAI Voyager" });
+  });
+});
+
 describe("one post per launch", () => {
   const C = LAUNCHES.companies;
   const same = (a: string, b: string, c = "Claude") => sameLaunch({ company: "Claude", product: a }, { company: c, product: b }, C);
@@ -207,7 +254,7 @@ describe("facts only from the source", () => {
     const copy = (await launchCopy(l, gemini(ai))).copy!;
     const url = "https://claude.com/changelog/x";
     const o = { url, cta: SOCIAL.cta, promo: SOCIAL.promo, allowedTags: allowedTags(SOCIAL.hashtags), title: "Claude just launched Opus 9 and Sonnet 9" };
-    const cap = launchCaption(copy, { ...o, repos: [{ owner: "a", name: "b" }], hashtags: ["#opensource", "#github", "#ai", "#developer", "#free"] });
+    const cap = launchCaption(copy, { ...o, repos: [{ owner: "a", name: "b" }], hashtags: LAUNCH_HASHTAGS });
     expect(validateLaunchCaption(cap, o)).toEqual([]);
     expect(cap).toContain(`Source: ${url}\n\n${SOCIAL.cta}\n${SOCIAL.promo}\n\n#opensource`);
     expect(validateLaunchCaption(cap.replace("Key features:", "See https://other.example"), o).join()).toMatch(/only URL/);

@@ -129,6 +129,9 @@ export async function launchCopy(
 // Caption
 // ---------------------------------------------------------------------------
 
+/** Fixed for launch posts (approved list, config/social.json): never the related repos' language tags. */
+export const LAUNCH_HASHTAGS: readonly string[] = ["#opensource", "#github", "#ai", "#developer", "#coding"];
+
 export function launchCaption(c: LaunchCopy, o: { url: string; repos: readonly { owner: string; name: string }[]; hashtags: readonly string[]; cta: string; promo: string }): string {
   return [
     `${launchTitle(c)}: ${c.what}`,
