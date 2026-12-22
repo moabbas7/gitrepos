@@ -1,6 +1,6 @@
 {
   "$comment": "Launch posts (jobs/extras.ts): one extra carousel on a day with a big AI launch. mode: dry-run (detects and builds, zero Buffer calls) | live (schedules it in Buffer). Only Mir changes mode. Times are UK local. canva.com blocks automated requests, so Canva launches come from the tech news feeds. rejectCategories: feed categories that are never launches.",
-  "mode": "dry-run",
+  "mode": "live",
   "window": { "start": "09:00", "end": "21:30" },
   "gapMinutes": 60,
   "leadMinutes": 30,

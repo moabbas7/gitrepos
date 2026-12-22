@@ -1,5 +1,5 @@
 {
   "$comment": "Daily promo Story (jobs/extras.ts, lib/story). mode: dry-run (renders it, zero Buffer calls) | live (schedules it in Buffer for automatic publishing). Only Mir changes mode. time is UK local. The price comes from config/prices.json (story, USD); the channel from config/social.json.",
-  "mode": "dry-run",
+  "mode": "live",
   "time": "12:00"
 }
