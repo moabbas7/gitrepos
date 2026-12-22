@@ -1,6 +1,5 @@
 /** jobs/extras.ts end to end against a fake Buffer: Story and launch posts, dry-run, duplicates, read-back. */
 import { describe, expect, it, vi } from "vitest";
-import storyJson from "@/config/story.json";
 import { applyMigrations, sqliteDb } from "@/lib/db/sqlite";
 import { claimExtra, getExtra, liveLaunchesBetween, updateExtra, type ExtrasMode } from "@/lib/extras/store";
 import { extrasMode } from "@/lib/extras/mode";
@@ -68,8 +67,8 @@ const STORY = { mode: "live" as const, time: "12:00" };
 const row = (db: ReturnType<typeof sqliteDb>, mode: ExtrasMode = "live", day = "2026-12-22") => getExtra(db, "promo_stories", `story-${day}`, mode);
 
 describe("modes", () => {
-  it("both ship in dry-run, and a forced dry run never sends", () => {
-    expect(storyJson.mode).toBe("dry-run");
+  it("only live sends, and a forced dry run never does", () => {
+    for (const mode of ["dry-run", "live"] as const) expect(parseStoryConfig({ mode, time: "12:00" })).toEqual({ mode, time: "12:00" });
     expect(extrasMode("dry-run", false)).toEqual({ mode: "dry-run", sends: false });
     expect(extrasMode("live", true)).toEqual({ mode: "dry-run", sends: false });
     expect(extrasMode("live", false)).toEqual({ mode: "live", sends: true });

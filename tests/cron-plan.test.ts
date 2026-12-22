@@ -297,10 +297,9 @@ describe("extras.yml (launch posts and the promo Story)", () => {
   const post = (over: Partial<ExtrasPostRow>): ExtrasPostRow => ({ id: "story-2026-12-22", slot_at: "2026-12-22T12:00:00.000Z", status: "SCHEDULED", note: null, link: null, updated_at: "2026-12-22T08:05:00.000Z", ...over });
   const go = (iso: string, runs: RunInfo[] = [], live: ExtrasPostRow[] = []) => extrasDecision(at(iso), runs, live).dispatch;
 
-  it("matches the configs", () => {
+  it("dispatches for the Story time in config/story.json", () => {
     const story = JSON.parse(readFileSync("config/story.json", "utf8"));
     expect(EXTRAS.storyTime).toBe(story.time);
-    expect(story.mode).toBe("dry-run");
   });
 
   it("runs once an hour, 08:00–20:00 UK (GMT and BST)", () => {

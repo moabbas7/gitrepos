@@ -1,8 +1,7 @@
 /** Launch posts: feed parsing (saved samples), launch rules, fact checks, slots, caption, duplicates. */
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
-import launchesJson from "@/config/launches.json";
-import { LAUNCHES, parseLaunchesConfig, type Source } from "@/lib/launches/config";
+import { LAUNCHES, parseLaunchesConfig, type LaunchesConfig, type Source } from "@/lib/launches/config";
 import { HOW_FALLBACK, LAUNCH_HASHTAGS, launchCaption, launchCopy, lineErrors, shortProduct, validateLaunchCaption } from "@/lib/launches/copy";
 import { companyIn, judge, launchKey, launchSlot, quoted, rankLaunches, ruleReject, sameLaunch } from "@/lib/launches/detect";
 import { articleText, cleanUrl, parseAnthropicNews, parseFeed, readSource, type FeedItem } from "@/lib/launches/feeds";
@@ -20,11 +19,22 @@ export const gemini = (body: unknown, status = 200) => ({
   fetchImpl: vi.fn(async () => new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: typeof body === "string" ? body : JSON.stringify(body) }] } }] }), { status })) as unknown as typeof fetch,
 });
 
+/** Own config, so switching the real one between dry-run and live never breaks a test. */
+const CONFIG: LaunchesConfig = {
+  mode: "dry-run",
+  window: { start: "09:00", end: "21:30" },
+  gapMinutes: 60,
+  leadMinutes: 30,
+  maxAgeHours: 24,
+  companies: [{ name: "OpenAI", aliases: ["OpenAI", "ChatGPT"] }],
+  sources: [{ id: "openai-news", label: "openai.com", kind: "feed", official: "OpenAI", url: "https://openai.com/news/rss.xml" }],
+};
+
 describe("config", () => {
-  it("ships in dry-run and rejects bad values", () => {
-    expect(launchesJson.mode).toBe("dry-run");
-    expect(() => parseLaunchesConfig({ ...launchesJson, mode: "on" })).toThrow(/mode/);
-    expect(() => parseLaunchesConfig({ ...launchesJson, gapMinutes: 30 })).toThrow(/60/);
+  it("accepts both modes and rejects bad values", () => {
+    for (const mode of ["dry-run", "live"] as const) expect(parseLaunchesConfig({ ...CONFIG, mode }).mode).toBe(mode);
+    expect(() => parseLaunchesConfig({ ...CONFIG, mode: "on" })).toThrow(/mode/);
+    expect(() => parseLaunchesConfig({ ...CONFIG, gapMinutes: 30 })).toThrow(/60/);
   });
 });
 
