@@ -1,19 +1,21 @@
 /**
- * launch_posts and promo_stories (migrations/0006_extras.sql). Both follow the same life cycle, so
- * they share these functions. Only jobs/extras.ts writes them, one run at a time.
+ * launch_posts and promo_stories (migrations/0006_extras.sql), written by jobs/extras.ts, and
+ * channel_posts (0007), written by lib/channels. All follow the same life cycle, so they share these
+ * functions.
  */
 import type { Db, SqlValue } from "@/lib/db/types";
 
 export type ExtrasMode = "dry-run" | "live";
-export type ExtrasStatus = "PREPARING" | "IN_FLIGHT" | "CHECK" | "DRY_RUN" | "SCHEDULED" | "PUBLISHED" | "FAILED" | "NEEDS_REVIEW" | "ERROR";
-export type ExtrasTable = "launch_posts" | "promo_stories";
+export type ExtrasStatus = "PREPARING" | "IN_FLIGHT" | "CHECK" | "DRY_RUN" | "SCHEDULED" | "PUBLISHED" | "FAILED" | "NEEDS_REVIEW" | "ERROR" | "SKIPPED";
+export type ExtrasTable = "launch_posts" | "promo_stories" | "channel_posts";
 
 /** Tries before a failed (never created) post is given up. */
 export const MAX_ATTEMPTS = 5;
 /** A PREPARING / IN_FLIGHT row this old was left by a crashed run. */
 export const STALE_MS = 30 * 60_000;
 
-export interface ExtrasRow {
+/** What all three tables have. */
+export interface BaseRow {
   id: string;
   mode: ExtrasMode;
   date_uk: string;
@@ -23,8 +25,11 @@ export interface ExtrasRow {
   link: string | null;
   note: string | null;
   attempts: number;
-  slide_urls: string;
   updated_at: string;
+}
+
+export interface ExtrasRow extends BaseRow {
+  slide_urls: string;
 }
 
 export interface LaunchRow extends ExtrasRow {
@@ -38,11 +43,20 @@ export interface LaunchRow extends ExtrasRow {
   repos: string;
 }
 
-export const getExtra = <T extends ExtrasRow>(db: Db, table: ExtrasTable, id: string, mode: ExtrasMode) =>
+export interface ChannelRow extends BaseRow {
+  post_id: string;
+  channel: "tiktok" | "youtube";
+  kind: "daily" | "weekly" | "launch" | "reel";
+  title: string | null;
+  caption: string | null;
+  media: number;
+}
+
+export const getExtra = <T extends BaseRow>(db: Db, table: ExtrasTable, id: string, mode: ExtrasMode) =>
   db.first<T>(`SELECT * FROM ${table} WHERE id = ? AND mode = ?`, [id, mode]);
 
 /** May this row be prepared (again)? Only if nothing can have been created in Buffer. */
-export function reclaimable(r: Pick<ExtrasRow, "status" | "attempts" | "updated_at">, now: Date): boolean {
+export function reclaimable(r: Pick<BaseRow, "status" | "attempts" | "updated_at">, now: Date): boolean {
   if (r.attempts >= MAX_ATTEMPTS) return false;
   return r.status === "FAILED" || (r.status === "PREPARING" && now.getTime() - Date.parse(r.updated_at) > STALE_MS);
 }
@@ -69,7 +83,7 @@ export async function updateExtra(
   db: Db,
   table: ExtrasTable,
   key: { id: string; mode: ExtrasMode },
-  set: Partial<Pick<LaunchRow, "status" | "buffer_post_id" | "link" | "note" | "slide_urls" | "caption">>,
+  set: Partial<Pick<LaunchRow, "status" | "buffer_post_id" | "link" | "note" | "slide_urls" | "caption"> & Pick<ChannelRow, "title" | "media">>,
   now: Date,
 ): Promise<void> {
   const names = Object.keys(set) as (keyof typeof set)[];
@@ -82,8 +96,8 @@ export async function updateExtra(
 }
 
 /** Live rows whose result in Buffer is still open (last 3 days). */
-export const openExtras = (db: Db, table: ExtrasTable, now: Date) =>
-  db.all<ExtrasRow>(`SELECT * FROM ${table} WHERE mode = 'live' AND status IN ('SCHEDULED', 'CHECK', 'IN_FLIGHT') AND slot_at >= ? ORDER BY slot_at`, [
+export const openExtras = <T extends BaseRow = ExtrasRow>(db: Db, table: ExtrasTable, now: Date) =>
+  db.all<T>(`SELECT * FROM ${table} WHERE mode = 'live' AND status IN ('SCHEDULED', 'CHECK', 'IN_FLIGHT') AND slot_at >= ? ORDER BY slot_at`, [
     new Date(now.getTime() - 3 * 86_400_000).toISOString(),
   ]);
 

@@ -60,6 +60,7 @@ Everything runs on free tiers that don't need a credit card: **Cloudflare Worker
 | `summaries` | daily, after prune | Gemini summaries for the top 40 repos and template summaries for the rest. Never fails | ≤1k |
 | `social` | 3 h and 1.5 h before each carousel post (Worker, UK time) | Generate the next Instagram carousel, schedule it in Buffer, re-check queued posts (see "Instagram carousels") | ~10 |
 | `extras` | hourly 08:00–20:00 UK, and 30 min after a live launch post or Story (Worker) | Prepare the 12:00 promo Story, check for big AI launches, read live posts back from Buffer (see "Launch posts and promo Story") | ~10 |
+| `channels` | by hand only | Draft test for TikTok and YouTube (see "TikTok and YouTube") | ~2 |
 | `digests` | daily, after summaries | Weekly digest for the last full ISO week, monthly for the last full month, if missing and fully covered by tracking. Gemini intro, template fallback | ≤2 |
 
 **Reliable schedule.** GitHub's own cron skipped most "hourly" runs (6 runs in ~30 h). The small `gitrepos-cron` Worker (`cron/`) runs a Cron Trigger every 10 minutes on Workers Free and starts the workflows with `workflow_dispatch`:
@@ -67,7 +68,7 @@ Everything runs on free tiers that don't need a credit card: **Cloudflare Worker
 - **No double runs:** a workflow that's already queued or running is skipped, and nothing is dispatched while another run is waiting in the shared `data-branch` queue (GitHub keeps only one waiting run per group, so a new one would cancel it). At most one dispatch per tick, daily → metadata → hourly → social. `social` has its own `social` concurrency group, so it never waits in or disturbs the `data-branch` queue. `reels` and `extras` have their own groups too and are dispatched alongside.
 - **GitHub cron stays as a backup** (hourly :47, metadata :55, daily 01:50). Each workflow's first job, `gate` (`cron/src/gate.ts`), ends a `schedule` run straight away when the Worker already covered the slot. The `data-branch` concurrency group sits on the main job, so the gate never waits in the queue.
 - **Honest "updated X ago":** each tick reads `https://gitrepos.dpdns.org/status.json` (`SITE_URL` in `cron/wrangler.jsonc`). If the data is more than 2.5 h old, the Worker logs `stale` and re-dispatches hourly (at most every 50 min) even mid-slot. The site itself computes the age in the browser (see "Requests and size").
-- **Logs:** every decision goes to Workers Logs. Dispatches, errors, blocked skips and stale alerts also go to the D1 `dispatch_log` table (kept 14 days). `https://gitrepos-cron.gitrepos.workers.dev/health` starts with `ok` and `alerts`: a carousel or reel not confirmed sent by Buffer an hour after its slot (failed, missed, skipped for lack of safe repos, never generated), a change in Buffer's API schema (checked hourly, no key needed), or a bad dispatch token. Each new alert also gets one `dispatch_log` `error` row starting `ALERT`. Below that: the token status, the last dispatch, the site's data age, the last carousel slots with their Instagram links, reels status and the last 20 log rows.
+- **Logs:** every decision goes to Workers Logs. Dispatches, errors, blocked skips and stale alerts also go to the D1 `dispatch_log` table (kept 14 days). `https://gitrepos-cron.gitrepos.workers.dev/health` starts with `ok` and `alerts`: a carousel or reel not confirmed sent by Buffer an hour after its slot (failed, missed, skipped for lack of safe repos, never generated), the same for TikTok and YouTube once they are live, a change in Buffer's API schema (checked hourly, no key needed), or a bad dispatch token. Each new alert also gets one `dispatch_log` `error` row starting `ALERT`. Below that: the token status, the last dispatch, the site's data age, the last carousel slots with their Instagram links, reels status and the last 20 log rows.
 - **Deploys:** CI deploys the Worker on every push to `main` (`deploy-cron` in `ci.yml`). Locally: `npm run cron:deploy`.
 
 Every job writes a row to `job_runs` with start, end, status, rows read and written, DB size and any error.
@@ -308,7 +309,7 @@ Branded 1080×1350 carousels for [@gitrepos.si](https://www.instagram.com/gitrep
   4. **30 min after** the post: a check run reads it back from Buffer. Sent → `published` (with its Instagram link); a Buffer error, or still not sent → `missed` with Buffer's reason. Live reels get the same check.
   5. **If something breaks,** the slot is skipped cleanly (`failed`, then `missed`) and nothing broken is posted. The run fails (red, so GitHub emails you) and `/health` lists it under `alerts`. Each phase logs a `job_runs` row (`social:generate`, `social:push`, `social:skip`, `social:draft`) with what it did, and a run summary.
 - **Draft test:** **Actions → social → Run workflow**, mode **draft**. It uploads the newest stored post's slides, creates a Buffer draft on each channel, reads it back and deletes it (tick **keep_draft** to look at it in Buffer first). Nothing is scheduled or stored.
-- **Skip a post:** **Actions → skip-post → Run workflow** with the post id, e.g. `daily-2026-12-14-0621` (UK time) or `weekly-2026-12-18`. It removes the post from every Buffer channel and marks it `skipped`. A slot that isn't generated yet is pre-marked and never generated.
+- **Skip a post:** **Actions → skip-post → Run workflow** with the post id, e.g. `daily-2026-12-14-0621` (UK time) or `weekly-2026-12-18`. It removes the post from every Buffer channel (TikTok too) and marks it `skipped`. A slot that isn't generated yet is pre-marked and never generated.
 - **Preview locally:** `npm run social:sample` renders 2 dailies and a recap from the live data into `.data/social-samples/` (read-only: remote D1 via wrangler, star history from the `data` branch). Add `GEMINI_API_KEY` to `.env.local` for AI copy.
 
 ### Launch posts and promo Story
@@ -326,6 +327,27 @@ Workflow `extras.yml`, job `jobs/extras.ts`. Each has a `mode` you switch by han
 - **Launch sources:** anthropic.com/news, Claude's changelog and articles, OpenAI news, TechCrunch (AI, Canva) and The Verge (AI). canva.com blocks automated requests, so Canva launches only come from the news sites.
 - **`/health`** has a `launches` section (mode, last check with each source's result, last posts) and a `story` section. `alerts` lists live problems only.
 - Images: orphan branch `social-extras`, 14 days kept. `skip-post` doesn't cover these; delete the post in Buffer instead.
+
+### TikTok and YouTube
+
+The same posts also go to TikTok [@gitrepos.si](https://www.tiktok.com/@gitrepos.si) and YouTube [@gitrepos_si](https://www.youtube.com/@gitrepos_si), at the same time as on Instagram. Settings: `config/channels.json`. Code: `lib/channels/`.
+
+| Post | TikTok | YouTube | Sent by |
+|---|---|---|---|
+| Daily carousel, Friday recap | photo post | – | `social` (job run `social:channels`) |
+| Launch post | photo post | – | `extras` (`extras:channels`) |
+| Reel, 20:42 | video | Short, public | `reels` (`reels:channels`) |
+| Promo Story, `post-now` | – | – | Instagram only |
+
+- **`mode` per channel**, switched by hand: `draft` sends nothing from the scheduled runs, only the draft test uses the channel. `live` posts. Going back to `draft` doesn't remove a post that is already in Buffer; it is still followed up.
+- **Finding the channel:** by service and exact handle, in the Buffer organisation that has the Instagram channel. Anything but exactly one match fails the run. Once `id` is set in the config, it must be that channel.
+- **Independent of Instagram:** they run after the Instagram step, in their own job run and D1 table (`channel_posts`, one row per post and channel). A problem there turns the run red but never touches the Instagram post, nor the other channel. TikTok still gets a carousel if Instagram's push failed.
+- **Text:** the "Comment LINK" line becomes `All links: gitrepos.dpdns.org/latest`, the rest stays. YouTube also gets `#shorts`, and a title from the first caption line (whole words, at most 100 characters). TikTok's last slide says the same instead of "Comment LINK"; its slides are sent as JPG.
+- **Never twice, and only automatic:** same life cycle as launch posts. The row is written first, Buffer's create call is made once, and the post is read back. One that Buffer would only remind you about, or that has the wrong time, media, title or privacy, is deleted and flagged on `/health` (`NEEDS_REVIEW`).
+- **YouTube limit:** Buffer's free plan allows 2 posts per channel in 24 hours. Before each Short, everything on the channel within 24 hours is counted, also posts you added in Buffer yourself. Over the limit, the Short is not posted (`SKIPPED`) and `/health` says so.
+- **Taken back:** `skip-post`, or a repo that gets hidden before the slot, also removes a carousel from TikTok.
+- **`/health`** has a `channels` section with the last posts per channel (status, reason, link), and `alerts` lists the ones that failed or weren't confirmed sent.
+- **Draft test:** **Actions → channels → Run workflow**, then pick `tiktok-carousel`, `tiktok-reel` or `youtube-reel`. It prints the channel's id, uploads the newest carousel or reel, creates one Buffer draft, reads it back and deletes it. Nothing is scheduled or stored. Run it for a channel before switching it to `live`.
 
 ### Buffer setup (one time)
 

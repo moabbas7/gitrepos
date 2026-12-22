@@ -49,12 +49,12 @@ export interface ReelsResult {
   outcome: string;
 }
 
-type Checked = (Selection & { rows: LogRow[] }) | { kind: "ok"; row: LogRow; rows: LogRow[]; caption: string; mp4: Mp4Info; files: ReelFiles };
+export type Checked = (Selection & { rows: LogRow[] }) | { kind: "ok"; row: LogRow; rows: LogRow[]; caption: string; mp4: Mp4Info; files: ReelFiles };
 
 const errText = (e: unknown) => (e as Error)?.message ?? String(e);
 
 /** The workbook read, the row picked, the folder's files downloaded and checked. */
-async function check(d: ReelsDeps, want: Parameters<typeof selectReel>[1]): Promise<Checked> {
+export async function check(d: Pick<ReelsDeps, "drive">, want: Parameters<typeof selectReel>[1]): Promise<Checked> {
   let rows: LogRow[];
   try {
     rows = await d.drive.log();

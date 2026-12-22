@@ -1,0 +1,60 @@
+name: channels (TikTok / YouTube draft test)
+
+# One Buffer draft test for TikTok or YouTube, by hand only: finds the channel (service + exact handle
+# from config/channels.json), prints its Buffer id, uploads the newest carousel or reel, creates one
+# draft, reads it back and deletes it. Nothing is scheduled, published or stored. The run is red if
+# anything isn't as it should be.
+#
+# The posts themselves are made by the social, extras and reels workflows, for each channel whose
+# mode in config/channels.json is "live".
+on:
+  workflow_dispatch:
+    inputs:
+      test:
+        description: "What to test (one draft, then deleted)"
+        type: choice
+        options: [tiktok-carousel, tiktok-reel, youtube-reel]
+        default: tiktok-carousel
+
+permissions:
+  contents: read
+
+concurrency:
+  group: channels
+  cancel-in-progress: false
+
+jobs:
+  draft-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GDRIVE_SA_KEY: ${{ secrets.GDRIVE_SA_KEY }}
+      GDRIVE_REELS_FOLDER_ID: ${{ vars.GDRIVE_REELS_FOLDER_ID }}
+      GDRIVE_REELS_LOG_FILE_ID: ${{ vars.GDRIVE_REELS_LOG_FILE_ID }}
+      BUFFER_API_KEY: ${{ secrets.BUFFER_API_KEY }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      D1_DATABASE_ID: ${{ secrets.D1_DATABASE_ID }}
+      D1_DAILY_WRITE_BUDGET: ${{ vars.D1_DAILY_WRITE_BUDGET || '80000' }}
+    steps:
+      # The repo is public, so its Actions logs are too: never show the Drive IDs.
+      - name: Mask Drive IDs
+        run: |
+          [ -n "$GDRIVE_REELS_FOLDER_ID" ] && echo "::add-mask::$GDRIVE_REELS_FOLDER_ID"
+          [ -n "$GDRIVE_REELS_LOG_FILE_ID" ] && echo "::add-mask::$GDRIVE_REELS_LOG_FILE_ID"
+          true
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Pre-flight checks (secrets, D1, migrations)
+        run: npx tsx scripts/preflight.ts
+      - name: Buffer draft test
+        env:
+          TEST: ${{ inputs.test }}
+        run: npx tsx jobs/channels.ts "$TEST"

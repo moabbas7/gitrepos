@@ -9,6 +9,9 @@
  */
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { CHANNELS } from "@/lib/channels/config";
+import { channelFinder } from "@/lib/channels/push";
+import { modesLine, runLaunchChannels } from "@/lib/channels/run";
 import { extrasMode, type RunMode } from "@/lib/extras/mode";
 import { pushOnce, settleExtra } from "@/lib/extras/push";
 import { claimExtra, getExtra, openExtras, reclaimable, updateExtra, type ExtrasMode, type ExtrasRow, type ExtrasTable, type LaunchRow } from "@/lib/extras/store";
@@ -33,7 +36,7 @@ import { renderStory, storyText, storyVariant } from "@/lib/story/slides";
 import { GitHub } from "./lib/github";
 import { runJob, type JobContext, type JobStatus } from "./lib/job-run";
 import { requestDeployOnlyRebuild } from "./lib/rebuild";
-import { addPostImages, checkoutSocialBranch, publishSocialBranch } from "./lib/social-branch";
+import { addPostImages, checkoutSocialBranch, loadSlides, publishSocialBranch } from "./lib/social-branch";
 import { gainingRows, themeCandidates, type GainingRow } from "./lib/social-data";
 import type { GeminiOptions } from "./lib/summary";
 
@@ -409,6 +412,14 @@ async function cli() {
     }
     return c.ok && bad === 0;
   });
+  // TikTok gets launch posts too (never the Story), apart from Instagram's.
+  if (launches.sends) {
+    await part("extras:channels", "Launch posts: TikTok", launches, async (_ctx, d) => {
+      d.report(`Modes: ${modesLine({ cfg: CHANNELS })}.`);
+      const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+      return (await runLaunchChannels({ db: d.db, now, sleep, buffer: d.buffer, cfg: CHANNELS, find: channelFinder(d.buffer, CHANNELS, channelId), report: d.report }, loadSlides)) === 0;
+    });
+  }
   process.exitCode = results.some((s) => s === "failed" || s === "partial") ? 1 : 0;
 }
 

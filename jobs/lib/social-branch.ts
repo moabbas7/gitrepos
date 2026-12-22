@@ -118,3 +118,10 @@ export async function downloadSlides(urls: readonly string[], fetchImpl: typeof 
   }
   return out;
 }
+
+/** Slides that Buffer can be given: every URL serves a PNG, then their bytes. */
+export async function loadSlides(urls: readonly string[]): Promise<Buffer[]> {
+  const problem = await waitForUrls(urls);
+  if (problem) throw new Error(problem);
+  return downloadSlides(urls);
+}

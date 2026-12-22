@@ -10,18 +10,22 @@
  * Cloudflare D1 credentials. REELS_NOW: local testing only (pretend it's another time).
  * Nothing secret is printed: every line goes through redact(), and the Drive IDs are registered
  * before use.
+ *
+ * The reel then also goes to TikTok and YouTube (config/channels.json, lib/channels/run.ts).
  */
 import { appendFileSync, readFileSync } from "node:fs";
 import { ReelBuffer } from "@/lib/reels/buffer-video";
 import { parseReelsConfig } from "@/lib/reels/config";
-import { Drive, downloadLog, downloadReel, driveToken, parseServiceAccountKey } from "@/lib/reels/drive";
-import { redact, registerSecret } from "@/lib/reels/redact";
-import { LOG_SHEET, parseLog } from "@/lib/reels/rows";
+import { CHANNELS } from "@/lib/channels/config";
+import { channelFinder } from "@/lib/channels/push";
+import { modesLine, runReelChannels } from "@/lib/channels/run";
+import { redact } from "@/lib/reels/redact";
 import { runReels } from "@/lib/reels/run";
-import { readSheet } from "@/lib/reels/xlsx";
+import { SOCIAL } from "@/lib/social/config";
 import "./lib/config"; // loads .env.local for local runs
 import { runJob } from "./lib/job-run";
 import { requestDeployOnlyRebuild } from "./lib/rebuild";
+import { registerReelSecrets, reelsDrive } from "./lib/reels-drive";
 
 function summary(lines: string[]) {
   const md = redact(lines.join("\n"));
@@ -31,26 +35,15 @@ function summary(lines: string[]) {
 
 async function cli() {
   const env = process.env;
-  const folderId = (env.GDRIVE_REELS_FOLDER_ID ?? "").trim();
-  const fileId = (env.GDRIVE_REELS_LOG_FILE_ID ?? "").trim();
-  registerSecret(folderId, "folder id");
-  registerSecret(fileId, "log file id");
-  registerSecret(env.BUFFER_API_KEY, "buffer key");
-  registerSecret(env.GDRIVE_SA_KEY, "service account key");
-  registerSecret(env.CLOUDFLARE_API_TOKEN, "cloudflare token");
-  registerSecret(env.GITHUB_TOKEN, "github token");
-  registerSecret(env.DATA_PUSH_TOKEN, "github token");
+  registerReelSecrets(env);
 
   const cfg = parseReelsConfig(JSON.parse(readFileSync("config/reels.json", "utf8")));
   const mode = env.REELS_DRY_RUN === "1" ? "dry-run" : cfg.mode;
   const lines: string[] = [];
 
-  let drive: Drive | null = null;
-  const getDrive = async () => {
-    if (!folderId || !fileId) throw new Error("GDRIVE_REELS_FOLDER_ID and GDRIVE_REELS_LOG_FILE_ID must be set (Actions variables)");
-    drive ??= new Drive(await driveToken(parseServiceAccountKey(env.GDRIVE_SA_KEY)));
-    return drive;
-  };
+  const drive = reelsDrive(env);
+  const now = () => (env.REELS_NOW ? new Date(env.REELS_NOW) : new Date());
+  const sleep = (ms: number) => new Promise<void>((ok) => setTimeout(ok, ms));
 
   const r = await runJob("reels", async (ctx) => {
     try {
@@ -58,15 +51,9 @@ async function cli() {
         db: ctx.jobDb.ops,
         cfg,
         mode,
-        now: () => (env.REELS_NOW ? new Date(env.REELS_NOW) : new Date()),
-        sleep: (ms) => new Promise((ok) => setTimeout(ok, ms)),
-        drive: {
-          log: async () => {
-            const s = readSheet(await downloadLog(await getDrive(), fileId, folderId), LOG_SHEET);
-            return parseLog(s.rows, s.date1904);
-          },
-          reel: async (row) => downloadReel(await getDrive(), folderId, row),
-        },
+        now,
+        sleep,
+        drive,
         // Dry-run never constructs a Buffer client, so it cannot make a Buffer call.
         buffer: mode === "dry-run" ? null : env.BUFFER_API_KEY ? new ReelBuffer({ apiKey: env.BUFFER_API_KEY }) : null,
         rebuild: async () => {
@@ -86,7 +73,28 @@ async function cli() {
       summary(lines);
     }
   });
-  process.exitCode = r.status === "success" ? 0 : 1;
+
+  // TikTok and YouTube: a separate job run after Instagram's, whatever happened there.
+  let channelsOk = true;
+  if (mode === "live") {
+    const out: string[] = [];
+    const c = await runJob("reels:channels", async (ctx) => {
+      out.push("", "### Reels: TikTok and YouTube", "", `Modes: ${modesLine({ cfg: CHANNELS })}.`, "");
+      try {
+        const buffer = env.BUFFER_API_KEY ? new ReelBuffer({ apiKey: env.BUFFER_API_KEY }) : null;
+        const instagramId = SOCIAL.channels.find((x) => x.service === "instagram")?.id ?? cfg.channel.id;
+        const bad = await runReelChannels({ db: ctx.jobDb.ops, now, sleep, buffer, cfg: CHANNELS, find: channelFinder(buffer, CHANNELS, instagramId), report: (l) => out.push(l) }, cfg, drive);
+        if (bad) ctx.setStatus("partial");
+      } catch (e) {
+        out.push(`**Error:** ${redact(e)}`);
+        throw new Error(redact(e));
+      } finally {
+        summary(out);
+      }
+    });
+    channelsOk = c.status === "success";
+  }
+  process.exitCode = r.status === "success" && channelsOk ? 0 : 1;
 }
 
 void cli().catch((e) => {

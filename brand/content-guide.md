@@ -41,8 +41,14 @@ Want your repo or product promoted next? DM us now.
 3. **CTA (must, exact text):** `Comment LINK for every link.` on its own line.
    - **Promo (must, exact text):** `Want your repo or product promoted next? DM us now.` on the line directly under the CTA, with no blank line between them (`config/social.json` → `promo`).
 4. **Blank line, then exactly 5 hashtags (must),** lowercase, space-separated, on one line, nothing after them.
-5. **Length (must):** 2,200 characters at most (Instagram's limit; TikTok photo posts allow more, so the same caption works on both).
+5. **Length (must):** 2,200 characters at most (Instagram's limit; TikTok and YouTube allow at least as much).
 6. **No URLs** in the caption. Instagram doesn't link them, and the CTA covers it.
+
+**TikTok and YouTube** get the same caption, changed by code (`lib/channels/copy.ts`), so nothing extra has to be written:
+- The CTA line becomes `All links: gitrepos.dpdns.org/latest`. The promo line and the hashtags stay.
+- TikTok's photo title is the post's title, or the first caption line (max 90 characters). Its last slide says "All links: gitrepos.dpdns.org/latest".
+- YouTube's title is the first caption line, cut at a whole word (max 100 characters), and `#shorts` is added. A reel's first line should therefore make sense on its own.
+- A reel video shouldn't say "Comment LINK" on screen: that can't be changed for TikTok and YouTube.
 
 **Weekly recap:** the same structure. The hook is always "Trending repos you missed this week:".
 

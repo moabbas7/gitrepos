@@ -197,7 +197,7 @@ export const ALERT_AFTER_MS = 60 * MIN;
 const ALERT_WINDOW_MS = 48 * HOUR;
 
 export interface Alert {
-  kind: "social" | "reels" | "buffer" | "extras";
+  kind: "social" | "reels" | "buffer" | "extras" | "channels";
   message: string;
   /** When the problem became an alert (ms): tick() logs it to dispatch_log on the first tick after. */
   since: number | null;
@@ -355,6 +355,79 @@ export function extrasAlerts(
   return alerts;
 }
 
+// ---------------------------------------------------------------------------
+// TikTok and YouTube (channel_posts, config/channels.json)
+// ---------------------------------------------------------------------------
+
+export type ChannelName = "tiktok" | "youtube";
+export const CHANNEL_NAMES: readonly ChannelName[] = ["tiktok", "youtube"];
+/** What each channel gets. */
+const CHANNEL_KINDS: Record<ChannelName, readonly string[]> = { tiktok: ["daily", "weekly", "launch", "reel"], youtube: ["reel"] };
+/** Same as MAX_ATTEMPTS / STALE_MS in lib/extras/store.ts (a test checks). */
+export const CHANNEL_MAX_ATTEMPTS = 5;
+export const CHANNEL_STALE_MS = 30 * MIN;
+
+export interface ChannelPostRow extends ExtrasPostRow {
+  post_id: string;
+  channel: ChannelName;
+  kind: string;
+  date_uk: string;
+  attempts: number;
+}
+
+/** An Instagram post that went into Buffer, so each live channel should have it too. */
+export interface ChannelSource {
+  post_id: string;
+  kind: string;
+  slot_at: string;
+}
+
+/**
+ * Whether a live channel still has to get today's reel, so reels.yml keeps being dispatched in the
+ * pickup window: no row yet, or a try that failed before anything was created.
+ */
+export function reelChannelsPending(now: Date, rows: readonly ChannelPostRow[], live: readonly ChannelName[], dateUk: string): boolean {
+  return live.some((n) => {
+    const r = rows.find((x) => x.channel === n && x.kind === "reel" && x.date_uk === dateUk);
+    if (!r) return true;
+    if (r.attempts >= CHANNEL_MAX_ATTEMPTS) return false;
+    return r.status === "FAILED" || (r.status === "PREPARING" && now.getTime() - Date.parse(r.updated_at) > CHANNEL_STALE_MS);
+  });
+}
+
+/**
+ * TikTok and YouTube posts of the last 48 h that failed, were flagged, hit a posting limit or aren't
+ * confirmed sent an hour after their slot, and Instagram posts that never got a row on a live channel
+ * (only from the channel's first row on, so switching to live isn't a miss). Posts already sent to
+ * Buffer are followed up even if the channel is back in draft.
+ */
+export function channelAlerts(now: Date, rows: readonly ChannelPostRow[], live: readonly ChannelName[], sources: readonly ChannelSource[]): Alert[] {
+  const t = now.getTime();
+  const alerts: Alert[] = [];
+  const add = (message: string, since: number) => alerts.push({ kind: "channels", message, since });
+  for (const r of rows) {
+    const slot = Date.parse(r.slot_at);
+    if (slot < t - ALERT_WINDOW_MS) continue;
+    const label = `${r.channel} ${r.post_id}`;
+    const note = r.note ? `: ${r.note.slice(0, 200)}` : "";
+    if (["ERROR", "CHECK", "NEEDS_REVIEW"].includes(r.status)) add(`${label}: ${r.status}${note}`, Date.parse(r.updated_at));
+    // Taken back on purpose (skip-post, hidden repo) is fine; a posting limit isn't.
+    else if (r.status === "SKIPPED" && !(r.note ?? "").startsWith("removed:")) add(`${label}: not posted${note}`, Date.parse(r.updated_at));
+    else if (["FAILED", "PREPARING"].includes(r.status) && slot <= t) add(`${label}: did not go out${note}`, slot);
+    else if (["SCHEDULED", "IN_FLIGHT"].includes(r.status) && slot + ALERT_AFTER_MS <= t) add(`${label}: not confirmed sent by Buffer`, slot + ALERT_AFTER_MS);
+  }
+  for (const n of live) {
+    const mine = rows.filter((r) => r.channel === n);
+    const first = Math.min(...mine.map((r) => Date.parse(r.slot_at)));
+    for (const s of sources) {
+      const slot = Date.parse(s.slot_at);
+      if (!CHANNEL_KINDS[n].includes(s.kind) || slot > t || slot < Math.max(first, t - ALERT_WINDOW_MS)) continue;
+      if (!mine.some((r) => r.post_id === s.post_id)) add(`${n} ${s.post_id}: was never sent (the Instagram post was)`, slot);
+    }
+  }
+  return alerts;
+}
+
 /** Alerts that became due in the 10 minutes up to `now` (one dispatch_log row each, once). */
 export const newAlerts = (now: Date, alerts: readonly Alert[]) => alerts.filter((a) => a.since !== null && a.since <= now.getTime() && a.since > now.getTime() - 10 * MIN);
 
@@ -367,6 +440,8 @@ export const BUFFER_SCHEMA_QUERY = `query {
   ImageAssetInput: __type(name: "ImageAssetInput") { inputFields { name } }
   VideoAssetInput: __type(name: "VideoAssetInput") { inputFields { name } }
   SchedulingType: __type(name: "SchedulingType") { enumValues { name } }
+  TikTokPostMetadataInput: __type(name: "TikTokPostMetadataInput") { inputFields { name } }
+  YoutubePostMetadataInput: __type(name: "YoutubePostMetadataInput") { inputFields { name } }
 }`;
 
 type SchemaData = {
@@ -374,12 +449,15 @@ type SchemaData = {
   ImageAssetInput?: { inputFields: { name: string }[] } | null;
   VideoAssetInput?: { inputFields: { name: string }[] } | null;
   SchedulingType?: { enumValues: { name: string }[] } | null;
+  TikTokPostMetadataInput?: { inputFields: { name: string }[] } | null;
+  YoutubePostMetadataInput?: { inputFields: { name: string }[] } | null;
 };
 
 /** Fields we set on CreatePostInput (any other required field without a default is a problem). */
 const CREATE_POST_FIELDS = ["text", "channelId", "mode", "dueAt", "assets", "schedulingType", "metadata", "needsApproval", "saveToDraft"];
 
-export function bufferSchemaProblems(data: SchemaData | null | undefined): string[] {
+/** `live`: also check the metadata fields of these channels. */
+export function bufferSchemaProblems(data: SchemaData | null | undefined, live: readonly ChannelName[] = []): string[] {
   const p: string[] = [];
   const has = (t: { inputFields: { name: string }[] } | null | undefined, f: string) => !!t?.inputFields?.some((x) => x.name === f);
   for (const f of ["channelId", "mode", "dueAt", "assets", "schedulingType", "saveToDraft"]) if (!has(data?.CreatePostInput, f)) p.push(`CreatePostInput has no "${f}"`);
@@ -388,6 +466,8 @@ export function bufferSchemaProblems(data: SchemaData | null | undefined): strin
   if (!has(data?.ImageAssetInput, "id")) p.push('ImageAssetInput has no "id" (carousel images)');
   if (!has(data?.VideoAssetInput, "id")) p.push('VideoAssetInput has no "id" (reels)');
   if (!data?.SchedulingType?.enumValues?.some((v) => v.name === "automatic")) p.push('SchedulingType has no "automatic"');
+  if (live.includes("tiktok") && !has(data?.TikTokPostMetadataInput, "title")) p.push('TikTokPostMetadataInput has no "title"');
+  if (live.includes("youtube")) for (const f of ["type", "title", "categoryId", "privacy", "madeForKids"]) if (!has(data?.YoutubePostMetadataInput, f)) p.push(`YoutubePostMetadataInput has no "${f}"`);
   return p;
 }
 

@@ -1,0 +1,5 @@
+{
+  "$comment": "TikTok and YouTube Shorts, posted alongside Instagram through the same Buffer organisation (lib/channels). mode: draft (scheduled runs send nothing; only the manual draft test in Actions -> channels does) | live (posts automatically). Only Mir changes mode, one channel at a time. The channel is looked up in Buffer by service + exact handle on every run; once id is set it must match too (the draft test prints it). maxPer24h: Buffer's free plan allows 2 Shorts per channel per 24 h. categoryId 28 = Science & Technology.",
+  "tiktok": { "mode": "draft", "handle": "gitrepos.si", "id": null, "maxImages": 35 },
+  "youtube": { "mode": "draft", "handle": "gitrepos_si", "id": null, "categoryId": "28", "maxPer24h": 2 }
+}

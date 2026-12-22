@@ -14,18 +14,24 @@
  *  - 30 min after a live reel's publish time, dispatches reels.yml once more to read it back.
  *  - Extras: dispatches extras.yml hourly 08:00–20:00 UK (launch check + promo Story), and once 30 min
  *    after each live launch post or Story to read it back.
+ *  - TikTok and YouTube (config/channels.json, D1 channel_posts) are posted by the same workflows; the
+ *    Worker keeps dispatching reels.yml while a live channel still needs today's reel, and shows and
+ *    alerts on them per channel.
  *  - Alerts: carousels, reels, launch posts and Stories not confirmed sent an hour after their slot, and Buffer schema
  *    changes (checked hourly, no key needed). Each new alert gets one dispatch_log `error` row.
  *  - GET /health: `alerts` first, then token status, site data age, carousel slots, reels, launches, story,
- *    recent dispatch log (JSON).
+ *    channels, recent dispatch log (JSON).
  * Secret: GITHUB_DISPATCH_TOKEN (fine-grained PAT: moabbas7/gitrepos only, Actions read+write).
  */
+import channelsConfig from "../../config/channels.json";
 import launchesConfig from "../../config/launches.json";
 import reelsConfig from "../../config/reels.json";
 import storyConfig from "../../config/story.json";
 import {
   BUFFER_SCHEMA_QUERY,
   bufferSchemaProblems,
+  CHANNEL_NAMES,
+  channelAlerts,
   EXTRAS,
   extrasAlerts,
   extrasDecision,
@@ -33,6 +39,7 @@ import {
   plan,
   postNowCheckTimes,
   readSiteStatus,
+  reelChannelsPending,
   REELS,
   reelsAlerts,
   reelsCheckDecision,
@@ -42,13 +49,15 @@ import {
   ukClock,
   WORKFLOWS,
   type Alert,
+  type ChannelPostRow,
+  type ChannelSource,
   type ExtrasPostRow,
   type LaunchCheckRow,
   type ReelRow,
   type RunInfo,
   type SiteStatusResult,
   type SocialPostRow,
-} from "./plan.ts";
+} from "./plan";
 
 export interface Env {
   DB: D1Database;
@@ -145,7 +154,7 @@ async function bufferSchema(): Promise<{ problems: string[]; error: string | nul
     });
     if (!res.ok) return { problems: [], error: `Buffer schema: HTTP ${res.status}` };
     const j = (await res.json()) as { data?: Parameters<typeof bufferSchemaProblems>[0] };
-    return { problems: bufferSchemaProblems(j.data), error: null };
+    return { problems: bufferSchemaProblems(j.data, LIVE_CHANNELS), error: null };
   } catch (e) {
     return { problems: [], error: `Buffer schema: ${String((e as Error)?.message ?? e)}` };
   }
@@ -159,6 +168,59 @@ async function socialRows(env: Env, now: Date): Promise<SocialPostRow[]> {
 async function reelRows(env: Env, now: Date): Promise<ReelRow[]> {
   const from = new Date(now.getTime() - 4 * 86_400_000).toISOString().slice(0, 10);
   return (await env.DB.prepare("SELECT folder, date_uk, slot, slot_at, status, note FROM reels_journal WHERE mode = 'live' AND date_uk >= ?").bind(from).all<ReelRow>()).results;
+}
+
+const LIVE_CHANNELS = CHANNEL_NAMES.filter((n) => channelsConfig[n].mode === "live");
+
+/** Last 4 days of TikTok and YouTube posts. */
+async function channelRows(env: Env, now: Date): Promise<ChannelPostRow[]> {
+  const from = new Date(now.getTime() - 4 * 86_400_000).toISOString();
+  return (
+    await env.DB.prepare("SELECT id, post_id, channel, kind, date_uk, slot_at, status, note, link, attempts, updated_at FROM channel_posts WHERE slot_at >= ? ORDER BY slot_at").bind(from).all<ChannelPostRow>()
+  ).results;
+}
+
+/** Instagram posts of the last 4 days that went into Buffer (post-now carousels are Instagram only). */
+async function channelSources(env: Env, now: Date): Promise<ChannelSource[]> {
+  const from = new Date(now.getTime() - 4 * 86_400_000).toISOString();
+  return (
+    await env.DB.prepare(
+      `SELECT id AS post_id, kind, slot_at FROM social_posts WHERE slot_at >= ?1 AND status IN ('pushed', 'published') AND json_extract(meta, '$.postNow') IS NULL
+       UNION ALL SELECT id, 'launch', slot_at FROM launch_posts WHERE mode = 'live' AND slot_at >= ?1 AND status IN ('SCHEDULED', 'PUBLISHED')
+       UNION ALL SELECT folder, 'reel', slot_at FROM reels_journal WHERE mode = 'live' AND slot_at >= ?1 AND status IN ('SCHEDULED', 'PUBLISHED')`,
+    )
+      .bind(from)
+      .all<ChannelSource>()
+  ).results;
+}
+
+/** The channels section of /health: per channel its mode and last posts, newest first. */
+async function channelsHealth(env: Env, now: Date) {
+  let rows: ChannelPostRow[] = [];
+  let error: string | null = null;
+  try {
+    rows = await channelRows(env, now);
+  } catch (e) {
+    error = `unavailable: ${String(e).slice(0, 160)}`;
+  }
+  return Object.fromEntries(
+    CHANNEL_NAMES.map((n) => [
+      n,
+      {
+        mode: channelsConfig[n].mode,
+        handle: `@${channelsConfig[n].handle}`,
+        ...(error
+          ? { error }
+          : {
+              posts: rows
+                .filter((r) => r.channel === n)
+                .slice(-6)
+                .reverse()
+                .map((r) => ({ post: r.post_id, kind: r.kind, at: r.slot_at, status: r.status, note: r.note?.slice(0, 200) ?? null, link: r.link })),
+            }),
+      },
+    ]),
+  );
 }
 
 const LAUNCHES_MODE = launchesConfig.mode as "dry-run" | "live";
@@ -202,6 +264,12 @@ async function extrasTick(env: Env, now: Date, runs: readonly RunInfo[]) {
   } catch (e) {
     // Tables unreadable (e.g. migration not applied): dispatch anyway; the job's pre-flight says why.
     console.error(`extras tables unavailable: ${String(e)}`);
+  }
+  try {
+    // Launch posts on TikTok get the same read-back run.
+    live.push(...(await channelRows(env, now)).filter((r) => r.kind === "launch"));
+  } catch (e) {
+    console.error(`channel_posts unavailable: ${String(e)}`);
   }
   const d = extrasDecision(now, runs, live);
   console.log(JSON.stringify({ workflow: EXTRAS.workflow, action: d.dispatch ? "dispatch" : "idle", reason: d.reason }));
@@ -247,13 +315,18 @@ async function postAlerts(env: Env, now: Date) {
       alerts.push({ kind: "extras", message: `launch_posts / promo_stories unreadable: ${String(e).slice(0, 160)}`, since: null });
     }
   }
+  try {
+    alerts.push(...channelAlerts(now, await channelRows(env, now), LIVE_CHANNELS, LIVE_CHANNELS.length ? await channelSources(env, now) : []));
+  } catch (e) {
+    if (LIVE_CHANNELS.length) alerts.push({ kind: "channels", message: `channel_posts unreadable: ${String(e).slice(0, 160)}`, since: null });
+  }
   return { social, alerts };
 }
 
 /** One dispatch_log row per alert as it becomes due, and an hourly Buffer schema check. */
 async function alertTick(env: Env, now: Date, firstTickOfHour: boolean) {
   const { alerts } = await postAlerts(env, now);
-  for (const a of newAlerts(now, alerts)) await logRow(env, now, a.kind === "social" ? "social.yml" : a.kind === "extras" ? EXTRAS.workflow : REELS.workflow, "error", `ALERT ${a.message}`);
+  for (const a of newAlerts(now, alerts)) await logRow(env, now, a.kind === "social" ? "social.yml" : a.kind === "extras" ? EXTRAS.workflow : a.kind === "channels" ? "channels" : REELS.workflow, "error", `ALERT ${a.message}`);
   if (firstTickOfHour) {
     const b = await bufferSchema();
     if (b.problems.length) await logRow(env, now, "buffer", "error", `ALERT Buffer API changed: ${b.problems.join("; ")}`);
@@ -281,10 +354,33 @@ async function reelsSettled(env: Env, now: Date): Promise<{ settled: boolean; sc
   return { settled: !!row, scheduled: REELS_MODE === "live" && row?.status === "SCHEDULED" };
 }
 
+/**
+ * Today's reel on TikTok and YouTube, once Instagram's slot is settled. `pending`: a live channel still
+ * needs it (never when no reel was accepted: those journal rows have no caption hash). `open`: waiting
+ * for Buffer to confirm it was sent. An unreadable table must not affect Instagram: nothing to do.
+ */
+async function reelChannels(env: Env, now: Date): Promise<{ pending: boolean; open: boolean }> {
+  try {
+    const { date } = ukClock(now);
+    const rows = (await channelRows(env, now)).filter((r) => r.kind === "reel" && r.date_uk === date);
+    const open = rows.some((r) => ["SCHEDULED", "CHECK", "IN_FLIGHT"].includes(r.status));
+    if (!LIVE_CHANNELS.length || !reelChannelsPending(now, rows, LIVE_CHANNELS, date)) return { pending: false, open };
+    const accepted = await env.DB.prepare("SELECT 1 AS x FROM reels_journal WHERE date_uk = ? AND slot = ? AND mode = 'live' AND caption_sha256 IS NOT NULL LIMIT 1").bind(date, REELS.slot).first();
+    return { pending: !!accepted, open };
+  } catch (e) {
+    console.error(`channel_posts unavailable: ${String(e)}`);
+    return { pending: false, open: false };
+  }
+}
+
 async function reelsTick(env: Env, now: Date, runs: readonly RunInfo[]) {
   let st = { settled: false, scheduled: false };
   try {
     st = await reelsSettled(env, now);
+    if (REELS_MODE === "live" && st.settled) {
+      const c = await reelChannels(env, now);
+      st = { settled: !c.pending, scheduled: st.scheduled || c.open };
+    }
   } catch (e) {
     // Journal unreadable (e.g. migration not applied): dispatch anyway; the job's pre-flight says why.
     console.error(`reels_journal unavailable: ${String(e)}`);
@@ -333,7 +429,7 @@ async function health(env: Env): Promise<Response> {
     const r = await gh(env, "/actions/workflows?per_page=1");
     token = r.ok ? "ok" : r.status === 401 ? "invalid" : `HTTP ${r.status}`;
   }
-  const [status, reels, extras, posts, buffer] = await Promise.all([siteStatus(env, now), reelsHealth(env, now), extrasHealth(env, now), postAlerts(env, now), bufferSchema()]);
+  const [status, reels, extras, channels, posts, buffer] = await Promise.all([siteStatus(env, now), reelsHealth(env, now), extrasHealth(env, now), channelsHealth(env, now), postAlerts(env, now), bufferSchema()]);
   const alerts = [
     ...posts.alerts.map((a) => a.message),
     ...buffer.problems.map((p) => `Buffer API changed: ${p}`),
@@ -366,6 +462,7 @@ async function health(env: Env): Promise<Response> {
     reels,
     launches: extras.launches,
     story: extras.story,
+    channels,
     buffer: { schema: buffer.error ?? (buffer.problems.length ? "changed" : "ok") },
     recent: logError ?? log,
   };

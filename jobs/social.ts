@@ -22,6 +22,8 @@
  *   post back (scheduled, automatic, at the slot, every slide) → `pushed`. Any error or mismatch
  *   deletes what was created. Pushed posts are re-checked on every run and deleted from Buffer if
  *   a repo turned hidden.
+ * Then the same carousels go to TikTok (config/channels.json, lib/channels/run.ts), as a job run of
+ * their own (social:channels) that can't affect the Instagram post.
  * After the slot (the Worker dispatches a check run 30 min after each post): read each pushed post
  *   from Buffer. Sent → `published` (with its Instagram link); Buffer error, or not sent 30 min
  *   after its slot → `missed` with the reason. Live reels get the same check (reels_journal).
@@ -37,6 +39,10 @@ import { SITE_URL } from "@/lib/site";
 import { readFileSync } from "node:fs";
 import { parseReelsConfig } from "@/lib/reels/config";
 import { reelsPublicationCheck } from "@/lib/reels/run";
+import { CHANNELS } from "@/lib/channels/config";
+import { channelFinder, removeFromChannels } from "@/lib/channels/push";
+import { modesLine, runCarouselChannels } from "@/lib/channels/run";
+import { ReelBuffer } from "@/lib/reels/buffer-video";
 import { BufferClient, postOutcome, pushToChannels, type Channel } from "@/lib/social/buffer";
 import { allowedTags, buildCaption, pickHashtags, validateCaption, validateSlideCopy } from "@/lib/social/caption";
 import { CONTENT_FILTER, SOCIAL } from "@/lib/social/config";
@@ -52,7 +58,7 @@ import { loadMeta, loadStars, META_FILE, STARS_FILE } from "./lib/files";
 import { GitHub } from "./lib/github";
 import { main, runJob, type JobContext } from "./lib/job-run";
 import { requestDeployOnlyRebuild } from "./lib/rebuild";
-import { addPostImages, checkoutSocialBranch, downloadSlides, publishSocialBranch, waitForUrls } from "./lib/social-branch";
+import { addPostImages, checkoutSocialBranch, downloadSlides, loadSlides, publishSocialBranch, waitForUrls } from "./lib/social-branch";
 import { dailyCandidates, gainingRows, spamScores, themeCandidates, toCandidate, visibleRows, weeklyCandidates, type CandidateSet, type GainingRow } from "./lib/social-data";
 import type { MetaCache } from "./lib/types";
 import type { StarHistory } from "./lib/star-history";
@@ -643,10 +649,42 @@ async function dryRun(client: BufferClient | null, posts: PostRow[], actions: Re
 }
 
 // ---------------------------------------------------------------------------
+// TikTok
+// ---------------------------------------------------------------------------
+
+/** The same carousels on TikTok (lib/channels/run.ts), after Instagram's push and apart from it. */
+async function pushChannels(ctx: JobContext, data: Data, clock: () => Date) {
+  const lines = ["### Carousels: TikTok", "", `Modes: ${modesLine({ cfg: CHANNELS })}.`, ""];
+  try {
+    const now = clock();
+    const gh = new GitHub({ log: ctx.log });
+    const buffer = env.bufferKey ? new ReelBuffer({ apiKey: env.bufferKey }) : null;
+    const instagramId = SOCIAL.channels.find((c) => c.service === "instagram")?.id ?? "";
+    const bad = await runCarouselChannels(
+      { db: ctx.db, now: clock, sleep: (ms) => new Promise((r) => setTimeout(r, ms)), buffer, cfg: CHANNELS, find: channelFinder(buffer, CHANNELS, instagramId), report: (l) => lines.push(l) },
+      await postsBetween(ctx.db, now, new Date(now.getTime() + LEAD_MS + MIN)),
+      { leadMs: LEAD_MS, recheck: (p) => recheckReason(ctx.db, data, gh, p.repos, clock(), themeById(p.meta.theme)), load: loadSlides },
+    );
+    if (bad) ctx.setStatus("partial");
+  } finally {
+    summary(lines.join("\n"));
+  }
+}
+
+// ---------------------------------------------------------------------------
 // skip-post
 // ---------------------------------------------------------------------------
 
+/** Skips a post everywhere. TikTok is always tried too, even if removing the Instagram post fails. */
 export async function skipPost(db: Db, id: string, reason: string, client: BufferClient | null, now = new Date()): Promise<string> {
+  const [ig, others] = await Promise.allSettled([skipInstagram(db, id, reason, client, now), removeFromChannels(db, client, id, `skip-post: ${reason}`, now)]);
+  const errors = [ig, others].flatMap((r) => (r.status === "rejected" ? [(r.reason as Error).message] : []));
+  const done = others.status === "fulfilled" && others.value.length ? others.value.join(", ") : "";
+  if (errors.length) throw new Error([...errors, ...(ig.status === "fulfilled" ? [`Instagram: ${ig.value}`] : []), ...(done ? [done] : [])].join("; "));
+  return `${(ig as PromiseFulfilledResult<string>).value}${done ? `; ${done}` : ""}`;
+}
+
+async function skipInstagram(db: Db, id: string, reason: string, client: BufferClient | null, now: Date): Promise<string> {
   const row = await getPost(db, id);
   if (!row) {
     const slot = slotFromId(id, SOCIAL);
@@ -676,8 +714,9 @@ async function cli() {
     const data = loadData();
     const g = await runJob("social:generate", (ctx) => generate(ctx, data, clock(), { dryRun }));
     const p = await runJob("social:push", (ctx) => push(ctx, data, clock(), { dryRun }));
+    const c = dryRun ? null : await runJob("social:channels", (ctx) => pushChannels(ctx, data, clock));
     // partial = a slot failed, was missed or couldn't be checked: red run (GitHub emails).
-    process.exitCode = [g.status, p.status].some((x) => x === "failed" || x === "partial") ? 1 : 0;
+    process.exitCode = [g.status, p.status, c?.status].some((x) => x === "failed" || x === "partial") ? 1 : 0;
     return;
   }
   if (cmd === "draft") {

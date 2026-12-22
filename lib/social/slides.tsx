@@ -400,6 +400,8 @@ export interface CtaProps {
   site: string;
   /** Default: THAT'S THE LIST */
   eyebrow?: string;
+  /** TikTok: point to this address instead of "Comment LINK" (there is no comment-to-DM there). */
+  links?: string;
 }
 
 export function CtaSlide({ p, a, handle, index, total }: { p: CtaProps; a: SlideAssets; handle: string; index: number; total: number }) {
@@ -424,13 +426,22 @@ export function CtaSlide({ p, a, handle, index, total }: { p: CtaProps; a: Slide
     <Frame variant="cta" footer={<Footer logo={a.logo} handle={handle} index={index} total={total} />}>
       <Eyebrow>{p.eyebrow ?? "THAT'S THE LIST"}</Eyebrow>
       <div style={{ display: "flex", flexDirection: "column", flex: 1, justifyContent: "center", gap: 28 }}>
-        <div style={{ display: "flex", flexDirection: "column", fontFamily: "Geist", fontWeight: 600, fontSize: 112, lineHeight: 1.02, letterSpacing: "-0.045em", marginBottom: 36 }}>
-          <div style={{ display: "flex", gap: 28 }}>
-            <span>Comment</span>
-            <span style={gradText}>LINK</span>
+        {p.links ? (
+          <div style={{ display: "flex", flexDirection: "column", gap: 24, fontFamily: "Geist", fontWeight: 600, letterSpacing: "-0.045em", marginBottom: 36 }}>
+            <div style={{ display: "flex", fontSize: 128, lineHeight: 1.02 }}>All links:</div>
+            <div style={{ display: "flex", fontSize: 72, lineHeight: 1.1 }}>
+              <span style={gradText}>{p.links}</span>
+            </div>
           </div>
-          <div style={{ display: "flex" }}>for every link</div>
-        </div>
+        ) : (
+          <div style={{ display: "flex", flexDirection: "column", fontFamily: "Geist", fontWeight: 600, fontSize: 112, lineHeight: 1.02, letterSpacing: "-0.045em", marginBottom: 36 }}>
+            <div style={{ display: "flex", gap: 28 }}>
+              <span>Comment</span>
+              <span style={gradText}>LINK</span>
+            </div>
+            <div style={{ display: "flex" }}>for every link</div>
+          </div>
+        )}
         {row("Full list, updated hourly", p.site.replace(/^https?:\/\//, ""))}
         {row("Trending repos twice a day", `Follow @${handle}`)}
         {row("Get your repo featured", `from ${p.price}`, true)}

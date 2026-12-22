@@ -1,12 +1,13 @@
 /**
- * Sends one launch carousel or Story to Buffer and follows it up. The create call is made at most
+ * Sends one launch carousel or Story to Buffer and follows it up (createOnce and settleRow also serve
+ * TikTok and YouTube, lib/channels/push.ts). The create call is made at most
  * once per row: if its result is unclear the row becomes CHECK and is only ever looked up in
  * Buffer, never sent again. Every created post is read back, and one that Buffer wouldn't publish
  * automatically, on time, with every image and the right type, is deleted.
  */
 import { postOutcome, verifyPost, type BufferPost } from "@/lib/social/buffer";
 import type { ReelBuffer } from "@/lib/reels/buffer-video";
-import type { ExtrasRow, ExtrasStatus } from "./store";
+import type { BaseRow, ExtrasRow, ExtrasStatus } from "./store";
 import { STALE_MS } from "./store";
 
 export interface ExtraPost {
@@ -61,13 +62,21 @@ export async function pushOnce(buffer: ReelBuffer, channelId: string, post: Extr
   } catch (e) {
     return { status: "FAILED", id: null, note: msg(e) };
   }
+  return createOnce(buffer, input, (p) => problemWith(buffer, p, { dueAt: post.dueAt, images: post.images.length, type: post.type }), markInFlight);
+}
+
+/** Why a post as Buffer has it isn't the one we asked for, or null. */
+export type PostCheck = (p: BufferPost) => Promise<string | null>;
+
+/** The one create call, the read-back, and the deletion of a post that isn't as asked. */
+export async function createOnce(buffer: ReelBuffer, input: Record<string, unknown>, check: PostCheck, markInFlight: () => Promise<void>): Promise<PushResult> {
   await markInFlight();
   const c = await buffer.createPost(input);
   if (c.kind === "rejected") return { status: "FAILED", id: null, note: `Buffer refused it: ${c.message}` };
   if (c.kind === "ambiguous") return { status: "CHECK", id: null, note: `unclear if Buffer created it (${c.message}); not sent again` };
   let problem: string | null;
   try {
-    problem = await problemWith(buffer, await buffer.getPost(c.id), { dueAt: post.dueAt, images: post.images.length, type: post.type });
+    problem = await check(await buffer.getPost(c.id));
   } catch (e) {
     return { status: "CHECK", id: c.id, note: `created, but reading it back failed: ${msg(e)}` };
   }
@@ -84,24 +93,44 @@ const NOT_SENT_MS = 30 * 60_000;
  * was sent. Null = nothing to change yet. Throws if Buffer can't be read.
  */
 export async function settleExtra(buffer: ReelBuffer, channelId: string, row: ExtrasRow, want: { type: "post" | "story"; images: number; text: string }, now: Date): Promise<Settled | null> {
+  return settleRow(
+    buffer,
+    async () => {
+      const ch = await buffer.findChannel(channelId);
+      if (!ch) throw new Error(`Buffer channel ${channelId} was not found`);
+      return ch;
+    },
+    row,
+    { media: want.images, text: want.type === "story" ? "" : want.text, check: (p) => problemWith(buffer, p, { dueAt: new Date(row.slot_at), images: want.images, type: want.type }) },
+    now,
+  );
+}
+
+/** settleExtra for any channel. `findChannel` is only called when the row has no Buffer post id. */
+export async function settleRow(
+  buffer: ReelBuffer,
+  findChannel: () => Promise<{ id: string; organizationId: string }>,
+  row: Pick<BaseRow, "status" | "updated_at" | "slot_at" | "buffer_post_id">,
+  want: { media: number; text: string; check: PostCheck },
+  now: Date,
+): Promise<Settled | null> {
   if (row.status === "IN_FLIGHT" && now.getTime() - Date.parse(row.updated_at) < STALE_MS) return null;
   const dueAt = new Date(row.slot_at);
   let id = row.buffer_post_id;
   if (!id) {
     // The create call's result was lost: find the post by its exact time, text and image count.
-    const ch = await buffer.findChannel(channelId);
-    if (!ch) throw new Error(`Buffer channel ${channelId} was not found`);
-    const near = await buffer.listPosts(ch.organizationId, channelId, {
+    const ch = await findChannel();
+    const near = await buffer.listPosts(ch.organizationId, ch.id, {
       status: ["scheduled", "sending", "sent", "error"],
       dueAt: { start: new Date(dueAt.getTime() - 60_000).toISOString(), end: new Date(dueAt.getTime() + 60_000).toISOString() },
     });
-    const mine = near.filter((p) => p.dueAt && Date.parse(p.dueAt) === dueAt.getTime() && p.assetIds.length === want.images && (p.text ?? "") === (want.type === "story" ? "" : want.text));
+    const mine = near.filter((p) => p.dueAt && Date.parse(p.dueAt) === dueAt.getTime() && p.assetIds.length === want.media && (p.text ?? "") === want.text);
     if (mine.length !== 1) return row.status === "IN_FLIGHT" ? { status: "CHECK", id: null, note: "the run stopped during the create call and no matching post is in Buffer; check by hand" } : null;
     id = mine[0].id;
   }
   const p = await buffer.getPost(id);
   if (dueAt > now && p.status === "scheduled") {
-    const problem = await problemWith(buffer, p, { dueAt, images: want.images, type: want.type });
+    const problem = await want.check(p);
     if (problem) return removeBad(buffer, id, problem);
     return row.status === "SCHEDULED" ? null : { status: "SCHEDULED", id, note: null };
   }
