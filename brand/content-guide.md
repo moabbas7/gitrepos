@@ -1,6 +1,6 @@
 # @gitrepos.si content guide
 
-This guide covers the automated carousels. The code enforces every **must** below (`lib/social/caption.ts`, tested). Tunable lists such as hashtags and the content filter live in `config/social.json`.
+This guide covers the automated posts: carousels, launch posts (§7) and the promo Story (§8). The code enforces every **must** below (`lib/social/caption.ts`, `lib/social/themes.ts`, `lib/launches/`, tested). Tunable lists such as hashtags and the content filter live in `config/social.json`.
 
 ## 1. Voice
 
@@ -33,7 +33,7 @@ Want your repo or product promoted next? DM us now.
 ```
 
 0. **Repo count (must):** the daily (06:21 UK) features **exactly 5 repos**. The Friday 10:41 recap features **exactly 10**. It is never 3 or 4: if there aren't enough safe repos (after topping a daily up from the week list), the slot is skipped and logged. The safety rules are never relaxed.
-1. **Hook (must):** a short, punchy phrase of **2–7 words ending in a colon**. It says what the post is about, not "Check this out:".
+1. **Hook (must):** a short, punchy phrase of **2–7 words ending in a colon** (theme days: 3–10 words, see §6). It says what the post is about, not "Check this out:".
    - Good: "The repos developers starred overnight:", "Four tools that read your code for you:", "This week's biggest climbers:".
    - The first repo sentence follows the colon on the same line, like the reference.
 2. **One short paragraph per repo (must),** in slide order. It starts with the repo's **name** as written on GitHub (e.g. "Sculta", not "wrong-nebula/sculta"; the owner is on the slide).
@@ -86,3 +86,38 @@ Want your repo or product promoted next? DM us now.
 - **Repos matching the content filter** (`config/social.json` → `contentFilter`): adult, gambling, cheats and cracks, pirated paid software.
 - **Repos without a usable summary:** no AI summary, and a description that is under 4 words or mostly characters our fonts can't draw.
 - **Recent repos:** a repo posted in the last 14 days, except in the Friday recap. A repo is never used twice on the same day.
+
+## 6. Daily themes (06:21)
+
+One theme a day, in this order, never the same one two days running. Topics, words, hooks and exclusions are in `config/themes.json`. The Friday 10:41 recap has no theme.
+
+1. Trending today · 2. Claude, plugins & MCP · 3. Free alternatives to paid apps · 4. Make money & side hustles · 5. AI agents, self-hosted & dev tools · 6. ChatGPT & Meta AI · 7. Hidden gems · 8. Build your own X · 9. Automate your work · 10. Learn to code & career · 11. Design & UI · 12. Privacy & security · 13. Mac & iPhone apps · 14. Games & game engines · 15. Ethical hacking & security
+
+- **Repos (must):** exactly 5 that fit the theme by GitHub topic or by their own name/description, gaining stars both today and this week, one per owner. At least 1,000 stars and 90 days old (hidden gems: 500–10,000 stars, 60 days). Everything in §5 still applies. A theme that can't fill 5 is passed over for the next one.
+- **Hooks (must):** list-style, 3–10 words, at most 60 characters, and varied. They needn't start with the number, but any number must be 5. Examples: "5 Claude Code plugins you should know about", "Free alternatives to apps you pay for", "Make money while you sleep with these 5 repos", "5 hacking tools security pros actually use". Gemini writes them within these rules; otherwise the theme's own hooks are used in turn. Trending today keeps the rules in §4.
+- **Never** *star, stars, starred, starring*, and never an amount of money ("$5,000 a month"), in any theme.
+- **Make money:** hooks may talk about making money. No crypto, trading, gambling, MLM, bulk messaging or scraping-for-spam tools. Other themes never promise money.
+- **Games:** open-source games, engines and game-making tools only. No cheats, aimbots, hacks or mods for online games, emulators, console ports or piracy.
+- **Ethical hacking:**
+  - Repos come **only** from the hand-checked list in `config/themes.json` (`only`). Add a repo there only if it is an established, legitimate security or learning project.
+  - Never malware, RATs, stealers, keyloggers, phishing kits, DDoS tools, account or password crackers aimed at real services, carding or spyware.
+  - No hook may promise hacking other people's accounts, phones or devices.
+  - **Disclaimer (must, exact text),** on the cover and in the caption, as its own paragraph above the CTA: `For educational purposes only. Only test systems you own or have permission to test.`
+
+## 7. Launch posts
+
+One extra carousel, at most once a day, when Claude/Anthropic, OpenAI or Canva launches something big. Sources and times: `config/launches.json`.
+
+- **Only real launches:** a new product, model or major feature that is out now (beta counts). No rumours, leaks, "reportedly", plans, opinion, funding, customer stories or settings changes. The item's own title must name the product, and a news article must also name the company.
+- **Facts only from the source (must):** every line is backed by a word-for-word quote from the announcement, and its numbers and names must be in the source. Anything else is dropped. With fewer than 2 checked features there is no post.
+- **Slides:** cover "Claude just launched X" · what it is · key features (2–4) · how to try it · related repos (only if some pass §5) · CTA. Text only: no company logos or screenshots.
+- **Caption:** the same facts, then `Source: <link>` (plain text, the only URL allowed), the CTA and promo line, 5 hashtags.
+- **Time:** 09:00–21:30 UK, at least 1 hour from every other post. Found too late: the next morning, if it is still under 24 hours old. One post per launch, whichever source reports it.
+
+## 8. Promo Story
+
+Every day at 12:00 UK: one image, 1080×1920, four designs in turn (`lib/story/slides.tsx`). The text is in the image, nothing else is added in Buffer (no text, stickers, links or music):
+
+> Promote your GitHub repo or product · Stories from $2.99 · DM @gitrepos.si
+
+The price comes from `config/prices.json` (story, USD).

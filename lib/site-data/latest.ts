@@ -8,6 +8,9 @@
  *
  * Reels (reels_journal, live mode) appear once scheduled in Buffer, with their one repo, so the
  * LINK comment-to-DM flow that points here covers them too.
+ *
+ * Launch posts (launch_posts, live mode) appear the same way, with the link to the announcement and
+ * any related repos. Dry-run ones never do.
  */
 import { isHidden, type HiddenSet } from "./hidden";
 
@@ -29,12 +32,25 @@ export interface LatestRepo {
 
 export interface LatestPost {
   id: string;
-  kind: "daily" | "weekly" | "reel";
+  kind: "daily" | "weekly" | "reel" | "launch";
   slotAt: string;
   title: string;
   /** Cover slide (remote PNG); the page prefers the local thumbnail when the build made one. */
   coverUrl: string | null;
   repos: LatestRepo[];
+  /** Launch posts: the announcement. */
+  source?: { url: string; label: string };
+}
+
+/** A live launch post (SCHEDULED or PUBLISHED). */
+export interface LatestSourceLaunch {
+  id: string;
+  slotAt: string;
+  title: string;
+  sourceUrl: string;
+  sourceLabel: string;
+  coverUrl: string | null;
+  repos: { id: number; fullName: string }[];
 }
 
 export interface LatestSourcePost {
@@ -98,6 +114,7 @@ export function buildLatest(
     hidden: HiddenSet;
     info: ReadonlyMap<number, LatestRepoInfo>;
     onSite: (owner: string, name: string) => boolean;
+    launches?: readonly LatestSourceLaunch[];
     reels?: readonly LatestSourceReel[];
     /** Repo id + stored text by "owner/name" (lowercase), for reels. */
     reelRepos?: ReadonlyMap<string, LatestRepoInfo & { id: number }>;
@@ -105,24 +122,26 @@ export function buildLatest(
 ): LatestPost[] {
   const from = opts.now.getTime() - LATEST_DAYS * 86_400_000;
   const out: LatestPost[] = [];
-  for (const p of posts) {
-    if (!(LATEST_STATUSES as readonly string[]).includes(p.status)) continue;
-    if (Date.parse(p.slotAt) < from || !p.slideUrls.length) continue;
+  const visible = (rs: readonly { id: number; fullName: string }[], line: (i: number, fullName: string) => string | null): LatestRepo[] => {
     const repos: LatestRepo[] = [];
-    p.repos.forEach((r, i) => {
+    rs.forEach((r, i) => {
       const [owner, name] = r.fullName.split("/");
       if (!owner || !name || isHidden(opts.hidden, { id: r.id, owner, name })) return;
       const info = opts.info.get(r.id);
-      repos.push({
-        id: r.id,
-        owner,
-        name,
-        line: slideLine(p.meta, i, r.fullName) ?? oneLine(info?.summary) ?? oneLine(info?.description),
-        onSite: opts.onSite(owner, name),
-      });
+      repos.push({ id: r.id, owner, name, line: line(i, r.fullName) ?? oneLine(info?.summary) ?? oneLine(info?.description), onSite: opts.onSite(owner, name) });
     });
+    return repos;
+  };
+  for (const p of posts) {
+    if (!(LATEST_STATUSES as readonly string[]).includes(p.status)) continue;
+    if (Date.parse(p.slotAt) < from || !p.slideUrls.length) continue;
+    const repos = visible(p.repos, (i, fullName) => slideLine(p.meta, i, fullName));
     if (!repos.length) continue;
     out.push({ id: p.id, kind: p.kind, slotAt: p.slotAt, title: postTitle(p), coverUrl: p.slideUrls[0] ?? null, repos });
+  }
+  for (const l of opts.launches ?? []) {
+    if (Date.parse(l.slotAt) < from || !/^https:\/\//.test(l.sourceUrl)) continue;
+    out.push({ id: l.id, kind: "launch", slotAt: l.slotAt, title: l.title, coverUrl: l.coverUrl, repos: visible(l.repos, () => null), source: { url: l.sourceUrl, label: l.sourceLabel } });
   }
   for (const r of opts.reels ?? []) {
     if (Date.parse(r.slotAt) < from) continue;

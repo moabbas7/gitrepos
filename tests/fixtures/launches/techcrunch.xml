@@ -1,0 +1,124 @@
+<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"
+	xmlns:content="http://purl.org/rss/1.0/modules/content/"
+	xmlns:wfw="http://wellformedweb.org/CommentAPI/"
+	xmlns:dc="http://purl.org/dc/elements/1.1/"
+	xmlns:atom="http://www.w3.org/2005/Atom"
+	xmlns:sy="http://purl.org/rss/1.0/modules/syndication/"
+	xmlns:slash="http://purl.org/rss/1.0/modules/slash/"
+	>
+
+<channel>
+	<title>AI News &amp; Artificial Intelligence | TechCrunch</title>
+	<atom:link href="https://techcrunch.com/category/artificial-intelligence/feed/" rel="self" type="application/rss+xml" />
+	<link>https://techcrunch.com/category/artificial-intelligence/</link>
+	<description>Startup and Technology News</description>
+	<lastBuildDate>Tue, 22 Dec 2026 02:01:51 +0000</lastBuildDate>
+	<language>en-US</language>
+	<sy:updatePeriod>
+	hourly	</sy:updatePeriod>
+	<sy:updateFrequency>
+	1	</sy:updateFrequency>
+	<generator>https://wordpress.org/?v=7.1.5</generator>
+
+<image>
+	<url>https://techcrunch.com/wp-content/uploads/2015/02/cropped-cropped-favicon-gradient.png?w=32</url>
+	<title>AI News &amp; Artificial Intelligence | TechCrunch</title>
+	<link>https://techcrunch.com/category/artificial-intelligence/</link>
+	<width>32</width>
+	<height>32</height>
+</image> 
+	<item>
+		<title>Microsoft CEO blasts AI labs for creating a cybersecurity crisis —then cashing in on it</title>
+		<link>https://techcrunch.com/2026/12/21/microsoft-ceo-blasts-ai-labs-for-creating-a-cybersecurity-crises-then-cashing-in-on-it/</link>
+		
+		<dc:creator><![CDATA[Julie Bort]]></dc:creator>
+		<pubDate>Mon, 21 Dec 2026 21:55:48 +0000</pubDate>
+				<category><![CDATA[AI]]></category>
+		<category><![CDATA[Microsoft]]></category>
+		<category><![CDATA[Satya Nadella]]></category>
+		<guid isPermaLink="false">https://techcrunch.com/?p=3201977</guid>
+
+					<description><![CDATA[In an essay on his personal blog on Sunday, Satya Nadella admonished the AI labs, not just for creating this situation, but for cashing in on the crises of their own making.]]></description>
+		
+		
+		
+			</item>
+<item>
+		<title>OpenAI is loosening restrictions on its models for cybersecurity pros</title>
+		<link>https://techcrunch.com/2026/12/21/openai-is-loosening-restrictions-on-its-models-for-cybersecurity-pros/</link>
+		
+		<dc:creator><![CDATA[Tim Fernholz]]></dc:creator>
+		<pubDate>Mon, 21 Dec 2026 21:35:40 +0000</pubDate>
+				<category><![CDATA[AI]]></category>
+		<category><![CDATA[OpenAI]]></category>
+		<guid isPermaLink="false">https://techcrunch.com/?p=3202086</guid>
+
+					<description><![CDATA[Facing enterprise complaints, OpenAI released a new cybersecurity model designed to help defenders patch their systems more quickly.]]></description>
+		
+		
+		
+			</item>
+<item>
+		<title>Google blames &#8216;editorial lapse&#8217; for deleted blog post on AI search and traffic declines</title>
+		<link>https://techcrunch.com/2026/12/21/google-blames-editorial-lapse-for-deleted-blog-post-on-ai-search-and-traffic-declines/</link>
+		
+		<dc:creator><![CDATA[Sarah Perez]]></dc:creator>
+		<pubDate>Mon, 21 Dec 2026 20:14:47 +0000</pubDate>
+				<category><![CDATA[AI]]></category>
+		<category><![CDATA[Search]]></category>
+		<category><![CDATA[ai overviews]]></category>
+		<guid isPermaLink="false">https://techcrunch.com/?p=3202041</guid>
+
+					<description><![CDATA[The company says the since-deleted Google Cloud post was framed too broadly and didn't reflect its Search team's official guidance.]]></description>
+		
+		
+		
+			</item>
+<item>
+		<title>Anthropic releases new Sonnet and Opus models with enhanced 3D skills</title>
+		<link>https://techcrunch.com/2026/12/21/anthropic-releases-new-sonnet-and-opus-models-with-enhanced-3d-skills/</link>
+		
+		<dc:creator><![CDATA[Russell Brandom]]></dc:creator>
+		<pubDate>Mon, 21 Dec 2026 19:30:00 +0000</pubDate>
+				<category><![CDATA[AI]]></category>
+		<category><![CDATA[Anthropic]]></category>
+		<guid isPermaLink="false">https://techcrunch.com/?p=3201963</guid>
+
+					<description><![CDATA[Pricing will remain the same for both models.]]></description>
+		
+		
+		
+			</item>
+<item>
+		<title>Another AI employee leaves Google over frontier pacing concerns</title>
+		<link>https://techcrunch.com/2026/12/21/another-ai-employee-leaves-google-over-frontier-pacing-concerns/</link>
+		
+		<dc:creator><![CDATA[Rebecca Bellan]]></dc:creator>
+		<pubDate>Mon, 21 Dec 2026 18:13:37 +0000</pubDate>
+				<category><![CDATA[AI]]></category>
+		<category><![CDATA[ai safety]]></category>
+		<category><![CDATA[Google]]></category>
+		<category><![CDATA[google deepmind]]></category>
+		<guid isPermaLink="false">https://techcrunch.com/?p=3202001</guid>
+
+					<description><![CDATA[Google DeepMind interpretability researcher Neel Nanda resigned over concerns about AI’s rapid advancement, calling for government intervention to slow frontier AI development as existing safety mechanisms risk becoming obsolete.]]></description>
+		
+		
+		
+			</item>
+<item>
+		<title>OpenAI wants partners for GPT-Ada, a powerful unreleased AI model</title>
+		<link>https://techcrunch.com/2026/12/21/openai-wants-partners-for-gpt-ada-a-powerful-unreleased-ai-model/</link>
+		
+		<dc:creator><![CDATA[Tim Fernholz]]></dc:creator>
+		<pubDate>Mon, 21 Dec 2026 18:05:35 +0000</pubDate>
+				<category><![CDATA[AI]]></category>
+		<category><![CDATA[OpenAI]]></category>
+		<guid isPermaLink="false">https://techcrunch.com/?p=3201974</guid>
+
+					<description><![CDATA[OpenAI is soliciting collaborators to put a powerful unreleased model, GPT-Ada, to the test. ]]></description>
+		
+		
+		
+			</item>
+</channel></rss>

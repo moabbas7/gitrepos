@@ -125,6 +125,11 @@ export function dailyEyebrow(slotAt: Date): string {
   return `TRENDING ON GITHUB · ${ukDayLabel(slotAt)}`;
 }
 
+/** "HIDDEN GEMS · 23 DEC 2026" */
+export function themeEyebrow(label: string, slotAt: Date): string {
+  return `${label.toUpperCase()} · ${ukDayLabel(slotAt)}`;
+}
+
 /** "THIS WEEK'S TOP 4 · SAT 5 DEC – FRI 11 DEC" */
 export function weeklyEyebrow(slotAt: Date, n: number): string {
   return `THIS WEEK'S TOP ${n} · ${ukShortLabel(weekStartUk(slotAt))} – ${ukShortLabel(slotAt)}`;

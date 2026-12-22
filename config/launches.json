@@ -1,0 +1,22 @@
+{
+  "$comment": "Launch posts (jobs/extras.ts): one extra carousel on a day with a big AI launch. mode: dry-run (detects and builds, zero Buffer calls) | live (schedules it in Buffer). Only Mir changes mode. Times are UK local. canva.com blocks automated requests, so Canva launches come from the tech news feeds. rejectCategories: feed categories that are never launches.",
+  "mode": "dry-run",
+  "window": { "start": "09:00", "end": "21:30" },
+  "gapMinutes": 60,
+  "leadMinutes": 30,
+  "maxAgeHours": 24,
+  "companies": [
+    { "name": "Claude", "aliases": ["Claude", "Anthropic"] },
+    { "name": "OpenAI", "aliases": ["OpenAI", "ChatGPT", "GPT", "Codex", "Sora"] },
+    { "name": "Canva", "aliases": ["Canva"] }
+  ],
+  "sources": [
+    { "id": "anthropic-news", "label": "anthropic.com", "kind": "anthropic-news", "official": "Claude", "url": "https://www.anthropic.com/news", "rejectCategories": ["Policy", "Research", "Societal Impacts", "Economic Research", "Event", "Case Study", "Education"] },
+    { "id": "claude-changelog", "label": "claude.com", "kind": "feed", "official": "Claude", "url": "https://claude.com/changelog/rss.xml" },
+    { "id": "claude-articles", "label": "claude.com", "kind": "feed", "official": "Claude", "url": "https://claude.com/resources/articles/rss.xml" },
+    { "id": "openai-news", "label": "openai.com", "kind": "feed", "official": "OpenAI", "url": "https://openai.com/news/rss.xml", "rejectCategories": ["Startup", "Publication", "Research", "Science", "Engineering", "Company", "Global Affairs", "Intelligence Age", "Safety", "Security", "Event"] },
+    { "id": "techcrunch-ai", "label": "techcrunch.com", "kind": "feed", "official": null, "url": "https://techcrunch.com/category/artificial-intelligence/feed/" },
+    { "id": "techcrunch-canva", "label": "techcrunch.com", "kind": "feed", "official": null, "url": "https://techcrunch.com/tag/canva/feed/" },
+    { "id": "verge-ai", "label": "theverge.com", "kind": "feed", "official": null, "url": "https://www.theverge.com/rss/ai-artificial-intelligence/index.xml" }
+  ]
+}

@@ -7,6 +7,7 @@ import { compactNumber } from "@/lib/format";
 import { ogSafe, ogSafeText } from "@/lib/og/text";
 import { geminiText, type GeminiOptions } from "@/jobs/lib/summary";
 import { LINE_MAX, MONEY_CLAIM, PARAGRAPH_MAX, POINT_MAX, WEEKLY_HEADLINE, hasEmoji, matchesAnyWord, paragraphMax, validateSlideCopy } from "./caption";
+import { HOOK_WORDS, themeHook, type Theme } from "./themes";
 import type { PostCopy, PostKind, RepoCopy, SocialRepo } from "./types";
 
 export const GEMINI_TIMEOUT_MS = 25_000;
@@ -174,9 +175,9 @@ export function moneyAngleAllowed(repos: readonly SocialRepo[], moneyWords: read
   return repos.length > 0 && repos.every((r) => matchesAnyWord(r, moneyWords));
 }
 
-/** Template copy: a safe angle (never the money one), chosen by `seed` (the post id). */
-export function templateCopy(repos: readonly SocialRepo[], kind: PostKind, seed: string, now: Date, reason?: string): PostCopy {
-  const headline = angleText(rotateAngle(kind, seed), repos.length);
+/** Template copy: a safe angle (never the money one) or the theme's own hook, chosen by `seed` (the post id). */
+export function templateCopy(repos: readonly SocialRepo[], kind: PostKind, seed: string, now: Date, reason?: string, theme?: Theme | null): PostCopy {
+  const headline = theme ? themeHook(theme, seed) : angleText(rotateAngle(kind, seed), repos.length);
   const paraMax = paragraphMax(repos.length);
   return {
     hook: plainHeadline(headline),
@@ -191,11 +192,25 @@ export function templateCopy(repos: readonly SocialRepo[], kind: PostKind, seed:
 // Gemini
 // ---------------------------------------------------------------------------
 
-function systemFor(kind: PostKind, n: number, moneyOk: boolean): string {
+function themeRules(theme: Theme, n: number): string[] {
+  return [
+    `Theme of this post: ${theme.about}.`,
+    `headline: a list-style cover headline of ${HOOK_WORDS.min}-${HOOK_WORDS.max} words (max 60 characters) about that theme, sentence case, no full stop, no colon. If it has a number, it must be ${n}.`,
+    `Styles that work: ${theme.hooks.map((h) => `"${h}"`).join(", ")}. Write a fresh one that honestly fits these repos: don't call them plugins, apps, games or courses unless they are.`,
+    "Never use the words star, stars, starred or starring in the headline or hook. Never name an amount of money.",
+    theme.money ? "Earning money is this theme's subject and may be mentioned. No crypto, trading, gambling or MLM." : "Do not promise money, earnings or income.",
+    ...(theme.disclaimer ? ["This is about legal security testing and learning only. Never suggest hacking other people's accounts, phones, devices or networks."] : []),
+    "Wrap 1 or 2 key words of the headline in [[double brackets]] (shown in gradient).",
+    `hook: ${HOOK_WORDS.min}-${HOOK_WORDS.max} words for the caption opening (max 60 characters), same rules as the headline, no colon (one is added), no brackets.`,
+  ];
+}
+
+function systemFor(kind: PostKind, n: number, moneyOk: boolean, theme?: Theme | null): string {
   const angles = [...SAFE_ANGLES[kind], ...(moneyOk ? [MONEY_ANGLE] : [])].map((a) => `"${angleText(a, n)}"`).join(", ");
   const fixed = plainHeadline(WEEKLY_HEADLINE);
-  const headlineRules =
-    kind === "weekly"
+  const headlineRules = theme
+    ? themeRules(theme, n)
+    : kind === "weekly"
       ? [`headline and hook are fixed for this post: set headline to "${WEEKLY_HEADLINE}" and hook to "${fixed}".`]
       : [
           `headline: a list-style cover headline of 3-8 words that STARTS WITH THE NUMBER ${n}, sentence case, no full stop.`,
@@ -208,7 +223,7 @@ function systemFor(kind: PostKind, n: number, moneyOk: boolean): string {
           "hook: 2-7 words for the caption opening, no colon (one is added), e.g. \"The diagram nobody drew\".",
         ];
   return [
-    "You write copy for an Instagram carousel about trending GitHub repositories.",
+    theme ? "You write copy for an Instagram carousel about open-source GitHub repositories." : "You write copy for an Instagram carousel about trending GitHub repositories.",
     "Voice: plain English, concrete features, no jargon unless it is the feature itself, no hype words, no emojis, no hashtags, no URLs, no markdown.",
     "Never invent facts: only use the description, summary, topics and numbers given.",
     "Reply with JSON only, exactly this shape:",
@@ -219,7 +234,7 @@ function systemFor(kind: PostKind, n: number, moneyOk: boolean): string {
   ].join("\n");
 }
 
-function promptFor(repos: readonly SocialRepo[], kind: PostKind, now: Date): string {
+function promptFor(repos: readonly SocialRepo[], kind: PostKind, now: Date, theme?: Theme | null): string {
   const items = repos.map((r) => ({
     name: r.name,
     owner: r.owner,
@@ -231,7 +246,7 @@ function promptFor(repos: readonly SocialRepo[], kind: PostKind, now: Date): str
     gained: r.gained,
     daysOld: daysOld(r, now),
   }));
-  const what = kind === "weekly" ? "the week's top repos by stars gained since Saturday" : "repos gaining the most GitHub stars in the last 24 hours";
+  const what = theme ? theme.about : kind === "weekly" ? "the week's top repos by stars gained since Saturday" : "repos gaining the most GitHub stars in the last 24 hours";
   return `Carousel about ${what}.\nRepos:\n${JSON.stringify(items, null, 1)}`;
 }
 
@@ -264,12 +279,13 @@ export function fetchWithTimeout(ms: number, base: typeof fetch = fetch): typeof
 export async function generateCopy(
   repos: readonly SocialRepo[],
   kind: PostKind,
-  opts: { seed: string; now: Date; moneyWords: readonly string[]; gemini?: GeminiOptions },
+  opts: { seed: string; now: Date; moneyWords: readonly string[]; gemini?: GeminiOptions; theme?: Theme | null },
 ): Promise<PostCopy> {
-  const fallback = (reason: string) => templateCopy(repos, kind, opts.seed, opts.now, reason);
+  const { theme } = opts;
+  const fallback = (reason: string) => templateCopy(repos, kind, opts.seed, opts.now, reason, theme);
   const moneyOk = moneyAngleAllowed(repos, opts.moneyWords);
   try {
-    const res = await geminiText(systemFor(kind, repos.length, moneyOk), promptFor(repos, kind, opts.now), {
+    const res = await geminiText(systemFor(kind, repos.length, moneyOk, theme), promptFor(repos, kind, opts.now, theme), {
       ...opts.gemini,
       fetchImpl: fetchWithTimeout(GEMINI_TIMEOUT_MS, opts.gemini?.fetchImpl),
     });
@@ -279,15 +295,16 @@ export async function generateCopy(
     const copy: PostCopy = { ...parsed, source: "ai" };
     // The recap's headline and hook are fixed; whatever the model returned for them is ignored.
     if (kind === "weekly") Object.assign(copy, { headline: WEEKLY_HEADLINE, hook: plainHeadline(WEEKLY_HEADLINE) });
-    const errors = validateSlideCopy(copy, repos.length, { moneyOk, kind });
+    const errors = validateSlideCopy(copy, repos.length, { moneyOk, kind, theme });
     const max = paragraphMax(repos.length);
     copy.repos.forEach((rc, i) => {
       if (!rc.paragraph.toLowerCase().startsWith(repos[i].name.toLowerCase())) errors.push(`paragraph ${i + 1} doesn't start with the repo name`);
       if (rc.paragraph.length > max) errors.push(`paragraph ${i + 1} too long`);
     });
     const hookWords = copy.hook.split(/\s+/).length;
-    if (hookWords < 2 || hookWords > 7) errors.push("hook must be 2–7 words");
-    if (MONEY_CLAIM.test(copy.hook) && !moneyOk) errors.push("hook promises money");
+    if (!theme && (hookWords < 2 || hookWords > 7)) errors.push("hook must be 2–7 words");
+    if (theme && copy.hook.includes(":")) errors.push("hook contains a colon");
+    if (!theme && MONEY_CLAIM.test(copy.hook) && !moneyOk) errors.push("hook promises money");
     return errors.length ? fallback(`gemini copy broke the guide: ${errors.slice(0, 3).join("; ")}`) : copy;
   } catch (e) {
     return fallback(`gemini error: ${(e as Error).message}`);

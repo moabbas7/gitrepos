@@ -51,6 +51,15 @@ describe("buildLatest", () => {
     expect(out.map((p) => p.id)).toEqual(["daily-2026-12-13-2027", "daily-2026-12-12-0621", "weekly-2026-12-11"]);
   });
 
+  it("lists live launch posts with their source link, with or without repos", () => {
+    const l = { id: "launch-2026-12-13-voyager", slotAt: "2026-12-13T13:00:00Z", title: "OpenAI just launched Voyager", sourceUrl: "https://openai.com/index/voyager", sourceLabel: "openai.com", coverUrl: "https://x/01.png", repos: [] };
+    const out = buildLatest([post({ id: "daily-2026-12-13-0621", slotAt: "2026-12-13T06:21:00Z" })], opts({ launches: [l, { ...l, id: "old", slotAt: "2026-11-01T13:00:00Z" }, { ...l, id: "bad", sourceUrl: "javascript:x" }] }));
+    expect(out.map((p) => p.id)).toEqual([l.id, "daily-2026-12-13-0621"]);
+    expect(out[0]).toMatchObject({ kind: "launch", source: { url: l.sourceUrl, label: "openai.com" }, repos: [] });
+    const withRepo = buildLatest([], opts({ launches: [{ ...l, repos: [{ id: 2, fullName: "foo/bar" }] }], hidden: hiddenSet([]) }));
+    expect(withRepo[0].repos[0]).toMatchObject({ owner: "foo", name: "bar", line: "Stored summary." });
+  });
+
   it("shows a post as soon as it is generated, hours before its slot", () => {
     const slot = new Date(NOW.getTime() + 3 * H).toISOString();
     const out = buildLatest([post({ id: "daily-2026-12-13-1800", slotAt: slot, status: "generated" })], opts());

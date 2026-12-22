@@ -90,6 +90,20 @@ export async function postedHistory(db: Db, at: Date, repeatDays: number, ukDayO
   return out;
 }
 
+/**
+ * Theme of the newest daily before `at` (null: no daily yet). Dailies from before themes existed
+ * were all Trending Today.
+ */
+export async function lastTheme(db: Db, at: Date): Promise<string | null> {
+  const r = await db.first<{ theme: string | null }>(
+    `SELECT json_extract(meta, '$.theme') AS theme FROM social_posts
+      WHERE kind = 'daily' AND slot_at < ? AND (status IN ('generated', 'pushed', 'published') OR json_extract(meta, '$.theme') IS NOT NULL)
+      ORDER BY slot_at DESC LIMIT 1`,
+    [at.toISOString()],
+  );
+  return r ? (r.theme ?? "trending") : null;
+}
+
 export interface NewPost {
   id: string;
   kind: PostKind;

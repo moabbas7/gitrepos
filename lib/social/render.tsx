@@ -19,6 +19,9 @@ export interface CarouselInput {
   handle: string;
   price: string;
   site: string;
+  /** Theme posts: top-right label on the repo slides, and the cover disclaimer. */
+  label?: string;
+  disclaimer?: string | null;
 }
 
 let logoUri: string | null = null;
@@ -58,13 +61,13 @@ export async function loadAssets(repos: readonly SocialRepo[], fetchImpl?: typeo
   return { logo: await logoDataUri(), avatars };
 }
 
-async function toPng(el: React.ReactElement): Promise<Buffer> {
-  const res = new ImageResponse(el, { ...SLIDE_SIZE, fonts: socialFonts() });
+export async function toPng(el: React.ReactElement, size: { width: number; height: number } = SLIDE_SIZE): Promise<Buffer> {
+  const res = new ImageResponse(el, { ...size, fonts: socialFonts() });
   const png = Buffer.from(await res.arrayBuffer());
   const { default: sharp } = await import("sharp");
   const meta = await sharp(png).metadata();
-  if (meta.width !== SLIDE_SIZE.width || meta.height !== SLIDE_SIZE.height) {
-    throw new Error(`slide is ${meta.width}×${meta.height}, expected ${SLIDE_SIZE.width}×${SLIDE_SIZE.height}`);
+  if (meta.width !== size.width || meta.height !== size.height) {
+    throw new Error(`slide is ${meta.width}×${meta.height}, expected ${size.width}×${size.height}`);
   }
   // Lossless recompression only (gradients must not band).
   return sharp(png).png({ compressionLevel: 9, effort: 10 }).toBuffer();
@@ -73,9 +76,9 @@ async function toPng(el: React.ReactElement): Promise<Buffer> {
 export async function renderCarousel(input: CarouselInput, assets: SlideAssets): Promise<Buffer[]> {
   const total = input.repos.length + 2;
   const slides: React.ReactElement[] = [
-    <CoverSlide key="cover" p={{ eyebrow: input.eyebrow, headline: input.copy.headline, sub: input.sub, repos: input.repos }} a={assets} handle={input.handle} total={total} />,
+    <CoverSlide key="cover" p={{ eyebrow: input.eyebrow, headline: input.copy.headline, sub: input.sub, repos: input.repos, disclaimer: input.disclaimer }} a={assets} handle={input.handle} total={total} />,
     ...input.repos.map((repo, i) => (
-      <RepoSlide key={repo.id} p={{ rank: i + 1, kind: input.kind, repo, copy: input.copy.repos[i] }} a={assets} handle={input.handle} index={i + 1} total={total} />
+      <RepoSlide key={repo.id} p={{ rank: i + 1, kind: input.kind, repo, copy: input.copy.repos[i], label: input.label }} a={assets} handle={input.handle} index={i + 1} total={total} />
     )),
     <CtaSlide key="cta" p={{ price: input.price, site: input.site }} a={assets} handle={input.handle} index={total - 1} total={total} />,
   ];

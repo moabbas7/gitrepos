@@ -1,0 +1,62 @@
+name: extras (launch posts and promo Story via Buffer)
+
+# Two extra Instagram posts, each with its own mode (dry-run | live, changed by hand only):
+#   - promo Story, 12:00 UK every day (config/story.json)
+#   - launch post, at most one a day, when a big AI launch is found (config/launches.json)
+# Dispatched by the gitrepos-cron Worker every hour 08:00–20:00 UK, and once 30 min after a live post
+# to read it back from Buffer. No GitHub cron. Rules: jobs/extras.ts, brand/content-guide.md §7–8.
+#
+# dry-run builds everything, shows the images and caption in the run summary and makes no Buffer
+# calls. Images go to the `social-extras` branch (one commit, 14 days kept).
+#
+# Manual dry run: Actions -> extras -> Run workflow, dry_run ticked.
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Force dry-run for both: build and report, no Buffer calls"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write # push images to the `social-extras` branch (never main)
+  actions: write # start a deploy-only site rebuild after a live launch post (it shows on /latest)
+
+# Own group: GitHub keeps one waiting run per group, so sharing `social` could cancel a carousel run.
+concurrency:
+  group: extras
+  cancel-in-progress: false
+
+jobs:
+  extras:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      GITHUB_TOKEN: ${{ secrets.GH_PAT || github.token }}
+      DATA_PUSH_TOKEN: ${{ github.token }}
+      BUFFER_API_KEY: ${{ secrets.BUFFER_API_KEY }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-3.5-flash-lite' }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      D1_DATABASE_ID: ${{ secrets.D1_DATABASE_ID }}
+      D1_DAILY_WRITE_BUDGET: ${{ vars.D1_DAILY_WRITE_BUDGET || '80000' }}
+      SOCIAL_BRANCH: social-extras
+      SOCIAL_DIR: .data/social-extras
+      SOCIAL_PUSH: "1"
+      SOCIAL_REBUILD: "1"
+      EXTRAS_DRY_RUN: ${{ inputs.dry_run && '1' || '' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Pre-flight checks (secrets, D1, migrations)
+        run: npx tsx scripts/preflight.ts
+      - name: Story and launch posts
+        run: npm run job:extras

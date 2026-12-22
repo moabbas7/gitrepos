@@ -15,6 +15,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { getRepoByFullName, getRepoHistory, getReposByIds, latestRankingHistoryDate, listRankingHistory, trackingSince } from "@/lib/db/public";
+import { liveLaunchesBetween } from "@/lib/extras/store";
 import { postsBetween } from "@/lib/social/store";
 import { filterHidden, hiddenHashes } from "@/lib/site-data/hidden";
 import { liveReelsBetween } from "@/lib/reels/journal";
@@ -87,7 +88,22 @@ main("build-snapshot", async (ctx) => {
   const posts = await postsBetween(db, new Date(now.getTime() - LATEST_DAYS * 86_400_000), new Date(now.getTime() + 2 * 86_400_000));
   const builtPaths = new Set(repos.map((r) => repoPath(r.owner, r.name)));
   const builtById = new Map(repos.map((r) => [r.id, r]));
-  const missing = [...new Set(posts.flatMap((p) => p.repos.map((r) => r.id)))].filter((id) => !builtById.has(id));
+  // Live launch posts (never dry-run ones).
+  const launches = (
+    await liveLaunchesBetween(db, new Date(now.getTime() - LATEST_DAYS * 86_400_000), new Date(now.getTime() + 2 * 86_400_000)).catch((e) => {
+      console.warn(`[build-snapshot] launch_posts unavailable: ${(e as Error)?.message ?? e}`);
+      return [];
+    })
+  ).map((l) => ({
+    id: l.id,
+    slotAt: l.slot_at,
+    title: l.title,
+    sourceUrl: l.source_url,
+    sourceLabel: l.source_label,
+    coverUrl: (JSON.parse(l.slide_urls) as string[])[0] ?? null,
+    repos: JSON.parse(l.repos) as { id: number; fullName: string }[],
+  }));
+  const missing = [...new Set([...posts, ...launches].flatMap((p) => p.repos.map((r) => r.id)))].filter((id) => !builtById.has(id));
   const info = new Map<number, { summary: string | null; description: string | null }>();
   for (const r of repos) info.set(r.id, { summary: r.summary, description: r.description });
   for (const r of missing.length ? await getReposByIds(db, missing) : []) info.set(r.id, { summary: r.summary, description: r.description });
@@ -108,6 +124,7 @@ main("build-snapshot", async (ctx) => {
     hidden,
     info,
     onSite: (o, n) => builtPaths.has(repoPath(o, n)),
+    launches,
     reels: reels.filter((r) => r.slotAt && r.repoUrl).map((r) => ({ folder: r.folder, slotAt: r.slotAt!, repoUrl: r.repoUrl!, title: r.title, thumbnailUrl: r.thumbnailUrl })),
     reelRepos,
   });

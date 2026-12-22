@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/">
+  <channel>
+    <title>Claude changelog</title>
+    <link>https://claude.com/changelog</link>
+    <description>New features, improvements and fixes across Claude.</description>
+    <language>en</language>
+    <lastBuildDate>Mon, 21 Dec 2026 21:46:37 GMT</lastBuildDate>
+    <atom:link href="https://claude.com/changelog/rss.xml" rel="self" type="application/rss+xml"/>
+    <item>
+      <title>You can now choose a model and effort level in Claude Duet</title>
+      <link>https://claude.com/changelog/choose-claude-duet-model-on-more-plans</link>
+      <guid>https://claude.com/changelog/choose-claude-duet-model-on-more-plans</guid>
+      <pubDate>Mon, 21 Dec 2026 21:46:37 GMT</pubDate>
+    </item>
+<item>
+      <title>Better time estimates in Claude Opus 5.6 and Claude Sonnet 5.6</title>
+      <link>https://claude.com/changelog/better-time-estimates</link>
+      <guid>https://claude.com/changelog/better-time-estimates</guid>
+      <pubDate>Mon, 21 Dec 2026 20:54:13 GMT</pubDate>
+    </item>
+<item>
+      <title>Structured outputs change on Claude Opus 5.6 and Claude Sonnet 5.6</title>
+      <link>https://claude.com/changelog/structured-outputs-v2</link>
+      <guid>https://claude.com/changelog/structured-outputs-v2</guid>
+      <pubDate>Mon, 21 Dec 2026 20:25:48 GMT</pubDate>
+    </item>
+<item>
+      <title>Thinking summaries no longer stream on Claude Opus 5.6 and Claude Sonnet 5.6</title>
+      <link>https://claude.com/changelog/thinking-summaries-no-longer-stream</link>
+      <guid>https://claude.com/changelog/thinking-summaries-no-longer-stream</guid>
+      <pubDate>Mon, 21 Dec 2026 20:20:46 GMT</pubDate>
+    </item>
+<item>
+      <title>Thinking is always on in Claude Sonnet 5.6</title>
+      <link>https://claude.com/changelog/claude-sonnet-5-6-thinking-always-on</link>
+      <guid>https://claude.com/changelog/claude-sonnet-5-6-thinking-always-on</guid>
+      <pubDate>Mon, 21 Dec 2026 20:20:38 GMT</pubDate>
+    </item>
+<item>
+      <title>Claude Opus 5.6 requires data retention by default</title>
+      <link>https://claude.com/changelog/claude-opus-5-6-data-retention</link>
+      <guid>https://claude.com/changelog/claude-opus-5-6-data-retention</guid>
+      <pubDate>Mon, 21 Dec 2026 20:20:30 GMT</pubDate>
+    </item>
+<item>
+      <title>Introducing Claude 3D Builds, now in beta</title>
+      <link>https://claude.com/changelog/design-3d-parts-in-claude</link>
+      <guid>https://claude.com/changelog/design-3d-parts-in-claude</guid>
+      <pubDate>Mon, 21 Dec 2026 18:29:11 GMT</pubDate>
+      <media:content url="https://assets.claude.com/084273f14fd5e8f31a4df1a442b6220d65bcbff8.png?w=1200&amp;q=75&amp;fm=jpeg&amp;fit=max" medium="image"/>
+    </item>
+<item>
+      <title>Claude Opus 5.6 and Claude Sonnet 5.6</title>
+      <link>https://claude.com/changelog/claude-opus-5-6-and-sonnet-5-6</link>
+      <guid>https://claude.com/changelog/claude-opus-5-6-and-sonnet-5-6</guid>
+      <pubDate>Mon, 21 Dec 2026 18:27:51 GMT</pubDate>
+      <media:content url="https://assets.claude.com/a39e96880e09f416deea71dc0fb832b6be3aab3a.jpg?w=1200&amp;q=75&amp;fm=jpeg&amp;fit=max" medium="image"/>
+    </item>
+<item>
+      <title>Admin API now returns Claude Academy enrollments</title>
+      <link>https://claude.com/changelog/academy-enrollments-in-the-admin-api</link>
+      <guid>https://claude.com/changelog/academy-enrollments-in-the-admin-api</guid>
+      <pubDate>Mon, 21 Dec 2026 17:32:45 GMT</pubDate>
+    </item>
+</channel></rss>

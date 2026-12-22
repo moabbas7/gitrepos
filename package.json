@@ -28,6 +28,7 @@
     "job:digests": "tsx jobs/digests.ts",
     "job:social": "tsx jobs/social.ts run",
     "job:reels": "tsx jobs/reels.ts",
+    "job:extras": "tsx jobs/extras.ts",
     "social:skip": "tsx jobs/social.ts skip",
     "social:sample": "tsx scripts/social-sample.ts",
     "hide": "tsx scripts/moderate.ts hide",

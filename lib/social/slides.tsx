@@ -12,14 +12,14 @@ import type { PostKind, RepoCopy, SocialRepo } from "./types";
 
 export const SLIDE_SIZE = { width: 1080, height: 1350 } as const;
 
-const BLACK = "#07070B";
-const WHITE = "#FAFAFA";
-const GRAD = "linear-gradient(90deg, #049DFF 0%, #612BFB 50%, #FD26FE 100%)";
-const VEILED = "linear-gradient(rgba(7,7,11,0.3), rgba(7,7,11,0.3)), linear-gradient(90deg, #049DFF, #612BFB, #FD26FE)";
-const w = (a: number) => `rgba(250,250,250,${a})`;
+export const BLACK = "#07070B";
+export const WHITE = "#FAFAFA";
+export const GRAD = "linear-gradient(90deg, #049DFF 0%, #612BFB 50%, #FD26FE 100%)";
+export const VEILED = "linear-gradient(rgba(7,7,11,0.3), rgba(7,7,11,0.3)), linear-gradient(90deg, #049DFF, #612BFB, #FD26FE)";
+export const w = (a: number) => `rgba(250,250,250,${a})`;
 
 const PAD = 80;
-const INNER = SLIDE_SIZE.width - PAD * 2; // 920
+export const INNER = SLIDE_SIZE.width - PAD * 2; // 920
 
 /** Avatar images are passed in as data URIs (fetched by the caller); null = monogram. */
 export interface SlideAssets {
@@ -54,7 +54,7 @@ function Glows({ variant }: { variant: "cover" | "repo" | "cta" }) {
   return layer("radial-gradient(circle at 100% 0%, rgba(97,43,251,0.30) 0%, rgba(4,157,255,0.08) 28%, rgba(7,7,11,0) 50%)");
 }
 
-function Footer({ logo, handle, index, total }: { logo: string; handle: string; index: number; total: number }) {
+export function Footer({ logo, handle, index, total }: { logo: string; handle: string; index: number; total: number }) {
   return (
     <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", height: 64 }}>
       <div style={{ display: "flex", alignItems: "center", gap: 16 }}>
@@ -75,7 +75,7 @@ function Footer({ logo, handle, index, total }: { logo: string; handle: string; 
   );
 }
 
-function Frame({ children, variant, footer }: { children: ReactNode; variant: "cover" | "repo" | "cta"; footer: ReactElement }) {
+export function Frame({ children, variant, footer }: { children: ReactNode; variant: "cover" | "repo" | "cta"; footer: ReactElement }) {
   // Glows sit on the unpadded canvas (absolute layers are laid out inside the padding box).
   return (
     <div style={{ width: SLIDE_SIZE.width, height: SLIDE_SIZE.height, display: "flex", background: BLACK, color: WHITE, fontFamily: "Inter", position: "relative" }}>
@@ -88,7 +88,7 @@ function Frame({ children, variant, footer }: { children: ReactNode; variant: "c
   );
 }
 
-function Eyebrow({ children }: { children: string }) {
+export function Eyebrow({ children }: { children: string }) {
   return (
     <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
       <div style={{ display: "flex", width: 12, height: 12, borderRadius: 6, backgroundImage: GRAD }} />
@@ -97,10 +97,10 @@ function Eyebrow({ children }: { children: string }) {
   );
 }
 
-const gradText = { backgroundImage: GRAD, backgroundClip: "text", color: "transparent" } as const;
+export const gradText = { backgroundImage: GRAD, backgroundClip: "text", color: "transparent" } as const;
 
 /** Fitted lines of a headline with [[gradient]] words. */
-function Headline({ marked, fit, lineHeight = 1.04 }: { marked: string; fit: Fitted; lineHeight?: number }) {
+export function Headline({ marked, fit, lineHeight = 1.04 }: { marked: string; fit: Fitted; lineHeight?: number }) {
   return (
     <div style={{ display: "flex", flexDirection: "column" }}>
       {segmentLines(marked, fit.lines).map((row, i) => (
@@ -117,7 +117,7 @@ function Headline({ marked, fit, lineHeight = 1.04 }: { marked: string; fit: Fit
 }
 
 /** Plain fitted lines. */
-function Lines({ fit, style }: { fit: Fitted; style: Record<string, string | number> }) {
+export function Lines({ fit, style }: { fit: Fitted; style: Record<string, string | number> }) {
   return (
     <div style={{ display: "flex", flexDirection: "column" }}>
       {fit.lines.map((l, i) => (
@@ -129,7 +129,7 @@ function Lines({ fit, style }: { fit: Fitted; style: Record<string, string | num
   );
 }
 
-function Avatar({ src, label, size, ring }: { src: string | null; label: string; size: number; ring?: boolean }) {
+export function Avatar({ src, label, size, ring }: { src: string | null; label: string; size: number; ring?: boolean }) {
   const inner = src ? (
     // eslint-disable-next-line @next/next/no-img-element
     <img src={src} width={size} height={size} alt="" style={{ borderRadius: size * 0.22 }} />
@@ -243,12 +243,15 @@ export interface CoverProps {
   headline: string; // with [[gradient]] words
   sub: string;
   repos: readonly SocialRepo[];
+  /** Theme disclaimer, shown in full under the subline. */
+  disclaimer?: string | null;
 }
 
 export function coverFits(p: CoverProps) {
   return {
     headline: fitText(p.headline.replace(/\[\[|\]\]/g, ""), { kind: "display", sizes: [128, 116, 104, 94, 84, 76], maxWidth: INNER, maxLines: 4, letterSpacing: -0.045 }),
     sub: fitText(p.sub, { kind: "body", sizes: [36, 34, 32], maxWidth: INNER, maxLines: 3 }),
+    disclaimer: p.disclaimer ? fitText(p.disclaimer, { kind: "body", sizes: [30, 28, 26], maxWidth: INNER - 64, maxLines: 3 }) : null,
   };
 }
 
@@ -271,6 +274,11 @@ export function CoverSlide({ p, a, handle, total }: { p: CoverProps; a: SlideAss
       <div style={{ display: "flex", flexDirection: "column", flex: 1, justifyContent: "center", gap: 40 }}>
         <Headline marked={p.headline} fit={f.headline} />
         <Lines fit={f.sub} style={{ fontFamily: "Inter", lineHeight: 1.45, color: w(0.64) }} />
+        {f.disclaimer && (
+          <div style={{ display: "flex", padding: "24px 32px", borderRadius: 20, background: w(0.05), border: `1px solid ${w(0.16)}` }}>
+            <Lines fit={f.disclaimer} style={{ fontFamily: "Inter", fontWeight: 500, lineHeight: 1.4, color: w(0.86) }} />
+          </div>
+        )}
       </div>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 56 }}>
         <div style={{ display: "flex" }}>
@@ -296,6 +304,8 @@ export interface RepoSlideProps {
   kind: PostKind;
   repo: SocialRepo;
   copy: RepoCopy;
+  /** Top-right label for theme posts (default: TRENDING TODAY / TOP OF THE WEEK). */
+  label?: string;
 }
 
 export function repoFits(p: RepoSlideProps) {
@@ -321,7 +331,7 @@ export function RepoSlide({ p, a, handle, index, total }: { p: RepoSlideProps; a
       <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between" }}>
         <div style={{ display: "flex", fontFamily: "Geist", fontWeight: 600, fontSize: 88, lineHeight: 1, letterSpacing: "-0.04em", ...gradText }}>#{p.rank}</div>
         <div style={{ display: "flex", fontFamily: "JetBrains Mono", fontSize: 24, fontWeight: 500, letterSpacing: "0.08em", color: w(0.5) }}>
-          {p.kind === "weekly" ? "TOP OF THE WEEK" : "TRENDING TODAY"}
+          {p.label ?? (p.kind === "weekly" ? "TOP OF THE WEEK" : "TRENDING TODAY")}
         </div>
       </div>
 
@@ -388,6 +398,8 @@ export interface CtaProps {
   /** e.g. "£2.99" */
   price: string;
   site: string;
+  /** Default: THAT'S THE LIST */
+  eyebrow?: string;
 }
 
 export function CtaSlide({ p, a, handle, index, total }: { p: CtaProps; a: SlideAssets; handle: string; index: number; total: number }) {
@@ -410,7 +422,7 @@ export function CtaSlide({ p, a, handle, index, total }: { p: CtaProps; a: Slide
   );
   return (
     <Frame variant="cta" footer={<Footer logo={a.logo} handle={handle} index={index} total={total} />}>
-      <Eyebrow>THAT&apos;S THE LIST</Eyebrow>
+      <Eyebrow>{p.eyebrow ?? "THAT'S THE LIST"}</Eyebrow>
       <div style={{ display: "flex", flexDirection: "column", flex: 1, justifyContent: "center", gap: 28 }}>
         <div style={{ display: "flex", flexDirection: "column", fontFamily: "Geist", fontWeight: 600, fontSize: 112, lineHeight: 1.02, letterSpacing: "-0.045em", marginBottom: 36 }}>
           <div style={{ display: "flex", gap: 28 }}>

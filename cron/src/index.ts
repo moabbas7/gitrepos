@@ -12,16 +12,23 @@
  *  - Reels: every tick in the 19:30–20:25 UK pickup window, dispatches reels.yml (own concurrency
  *    group, alongside the above) until today's slot is settled in D1 reels_journal.
  *  - 30 min after a live reel's publish time, dispatches reels.yml once more to read it back.
- *  - Alerts: carousels and reels not confirmed sent an hour after their slot, and Buffer schema
+ *  - Extras: dispatches extras.yml hourly 08:00–20:00 UK (launch check + promo Story), and once 30 min
+ *    after each live launch post or Story to read it back.
+ *  - Alerts: carousels, reels, launch posts and Stories not confirmed sent an hour after their slot, and Buffer schema
  *    changes (checked hourly, no key needed). Each new alert gets one dispatch_log `error` row.
- *  - GET /health: `alerts` first, then token status, site data age, carousel slots, reels status,
+ *  - GET /health: `alerts` first, then token status, site data age, carousel slots, reels, launches, story,
  *    recent dispatch log (JSON).
  * Secret: GITHUB_DISPATCH_TOKEN (fine-grained PAT: moabbas7/gitrepos only, Actions read+write).
  */
+import launchesConfig from "../../config/launches.json";
 import reelsConfig from "../../config/reels.json";
+import storyConfig from "../../config/story.json";
 import {
   BUFFER_SCHEMA_QUERY,
   bufferSchemaProblems,
+  EXTRAS,
+  extrasAlerts,
+  extrasDecision,
   newAlerts,
   plan,
   postNowCheckTimes,
@@ -35,6 +42,8 @@ import {
   ukClock,
   WORKFLOWS,
   type Alert,
+  type ExtrasPostRow,
+  type LaunchCheckRow,
   type ReelRow,
   type RunInfo,
   type SiteStatusResult,
@@ -122,6 +131,7 @@ export async function tick(env: Env, now: Date): Promise<void> {
     await dispatch(env, now, wf, p.decisions.find((d) => d.workflow === wf)?.reason ?? "");
   }
   await reelsTick(env, now, runs);
+  await extrasTick(env, now, runs);
   await alertTick(env, now, firstTickOfHour);
 }
 
@@ -151,7 +161,71 @@ async function reelRows(env: Env, now: Date): Promise<ReelRow[]> {
   return (await env.DB.prepare("SELECT folder, date_uk, slot, slot_at, status, note FROM reels_journal WHERE mode = 'live' AND date_uk >= ?").bind(from).all<ReelRow>()).results;
 }
 
-/** Carousel + reel alerts from D1 (an unreadable table is itself an alert). */
+const LAUNCHES_MODE = launchesConfig.mode as "dry-run" | "live";
+const STORY_MODE = storyConfig.mode as "dry-run" | "live";
+
+/** Last 4 days of launch posts or Stories in their current mode. */
+async function extrasRows(env: Env, now: Date, table: "launch_posts" | "promo_stories", mode: string): Promise<ExtrasPostRow[]> {
+  const from = new Date(now.getTime() - 4 * 86_400_000).toISOString();
+  return (
+    await env.DB.prepare(`SELECT id, slot_at, status, note, link, updated_at FROM ${table} WHERE mode = ? AND slot_at >= ? ORDER BY slot_at`).bind(mode, from).all<ExtrasPostRow>()
+  ).results;
+}
+
+async function lastLaunchCheck(env: Env): Promise<LaunchCheckRow | null> {
+  const r = await env.DB.prepare("SELECT started_at, status, error, meta FROM job_runs WHERE job = 'extras:launches' AND status <> 'running' ORDER BY id DESC LIMIT 1").first<{
+    started_at: string;
+    status: string;
+    error: string | null;
+    meta: string | null;
+  }>();
+  if (!r) return null;
+  let m: { result?: string; sources?: Record<string, number | string> } = {};
+  try {
+    m = JSON.parse(r.meta ?? "{}");
+  } catch {
+    /* shown without details */
+  }
+  return { at: r.started_at, status: r.status, result: m.result ?? r.error?.split("\n")[0].slice(0, 200) ?? null, sources: m.sources ?? {} };
+}
+
+async function extrasState(env: Env, now: Date) {
+  const [launches, stories, lastCheck] = await Promise.all([extrasRows(env, now, "launch_posts", LAUNCHES_MODE), extrasRows(env, now, "promo_stories", STORY_MODE), lastLaunchCheck(env)]);
+  return { launches, stories, lastCheck };
+}
+
+async function extrasTick(env: Env, now: Date, runs: readonly RunInfo[]) {
+  let live: ExtrasPostRow[] = [];
+  try {
+    const s = await extrasState(env, now);
+    live = [...(LAUNCHES_MODE === "live" ? s.launches : []), ...(STORY_MODE === "live" ? s.stories : [])];
+  } catch (e) {
+    // Tables unreadable (e.g. migration not applied): dispatch anyway; the job's pre-flight says why.
+    console.error(`extras tables unavailable: ${String(e)}`);
+  }
+  const d = extrasDecision(now, runs, live);
+  console.log(JSON.stringify({ workflow: EXTRAS.workflow, action: d.dispatch ? "dispatch" : "idle", reason: d.reason }));
+  if (d.dispatch) await dispatch(env, now, EXTRAS.workflow, d.reason);
+}
+
+/** Launch and Story sections of /health. */
+async function extrasHealth(env: Env, now: Date) {
+  const show = (r: ExtrasPostRow) => ({ id: r.id, at: r.slot_at, status: r.status, note: r.note?.slice(0, 200) ?? null, link: r.link });
+  try {
+    const s = await extrasState(env, now);
+    const today = `story-${ukClock(now).date}`;
+    const t = s.stories.find((r) => r.id === today);
+    return {
+      launches: { mode: LAUNCHES_MODE, lastCheck: s.lastCheck, posts: s.launches.slice(-3).map(show) },
+      story: { mode: STORY_MODE, time: `${storyConfig.time} UK`, today: t ? show(t) : "not prepared yet", recent: s.stories.filter((r) => r.id !== today).slice(-3).map(show) },
+    };
+  } catch (e) {
+    const error = `unavailable: ${String(e).slice(0, 160)}`;
+    return { launches: { mode: LAUNCHES_MODE, error }, story: { mode: STORY_MODE, error } };
+  }
+}
+
+/** Carousel, reel, launch and Story alerts from D1 (an unreadable table is itself an alert). */
 async function postAlerts(env: Env, now: Date) {
   let social: ReturnType<typeof socialHealth> | null = null;
   const alerts: Alert[] = [];
@@ -166,13 +240,20 @@ async function postAlerts(env: Env, now: Date) {
   } catch (e) {
     alerts.push({ kind: "reels", message: `reels_journal unreadable: ${String(e).slice(0, 160)}`, since: null });
   }
+  if (LAUNCHES_MODE === "live" || STORY_MODE === "live") {
+    try {
+      alerts.push(...extrasAlerts(now, { ...(await extrasState(env, now)), launchesLive: LAUNCHES_MODE === "live", storyLive: STORY_MODE === "live" }));
+    } catch (e) {
+      alerts.push({ kind: "extras", message: `launch_posts / promo_stories unreadable: ${String(e).slice(0, 160)}`, since: null });
+    }
+  }
   return { social, alerts };
 }
 
 /** One dispatch_log row per alert as it becomes due, and an hourly Buffer schema check. */
 async function alertTick(env: Env, now: Date, firstTickOfHour: boolean) {
   const { alerts } = await postAlerts(env, now);
-  for (const a of newAlerts(now, alerts)) await logRow(env, now, a.kind === "social" ? "social.yml" : REELS.workflow, "error", `ALERT ${a.message}`);
+  for (const a of newAlerts(now, alerts)) await logRow(env, now, a.kind === "social" ? "social.yml" : a.kind === "extras" ? EXTRAS.workflow : REELS.workflow, "error", `ALERT ${a.message}`);
   if (firstTickOfHour) {
     const b = await bufferSchema();
     if (b.problems.length) await logRow(env, now, "buffer", "error", `ALERT Buffer API changed: ${b.problems.join("; ")}`);
@@ -252,7 +333,7 @@ async function health(env: Env): Promise<Response> {
     const r = await gh(env, "/actions/workflows?per_page=1");
     token = r.ok ? "ok" : r.status === 401 ? "invalid" : `HTTP ${r.status}`;
   }
-  const [status, reels, posts, buffer] = await Promise.all([siteStatus(env, now), reelsHealth(env, now), postAlerts(env, now), bufferSchema()]);
+  const [status, reels, extras, posts, buffer] = await Promise.all([siteStatus(env, now), reelsHealth(env, now), extrasHealth(env, now), postAlerts(env, now), bufferSchema()]);
   const alerts = [
     ...posts.alerts.map((a) => a.message),
     ...buffer.problems.map((p) => `Buffer API changed: ${p}`),
@@ -273,7 +354,7 @@ async function health(env: Env): Promise<Response> {
     now: now.toISOString(),
     token,
     repo: env.REPO,
-    workflows: [...WORKFLOWS, REELS.workflow],
+    workflows: [...WORKFLOWS, REELS.workflow, EXTRAS.workflow],
     lastDispatch,
     site: {
       url: env.SITE_URL,
@@ -283,6 +364,8 @@ async function health(env: Env): Promise<Response> {
     },
     social: posts.social ?? "social_posts unavailable",
     reels,
+    launches: extras.launches,
+    story: extras.story,
     buffer: { schema: buffer.error ?? (buffer.problems.length ? "changed" : "ok") },
     recent: logError ?? log,
   };

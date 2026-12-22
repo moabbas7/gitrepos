@@ -13,6 +13,7 @@
  * did in `meta`. A failing slot is skipped cleanly: nothing broken is ever pushed.
  *
  * Generation (slots within the next 3 h 15 min that have no post yet):
+ *   dailies: the next theme (lib/social/themes.ts), passing over any that can't fill 5 repos →
  *   select repos (lib/social/select.ts) → copy (Gemini, template fallback) → validate caption and
  *   slide copy → render → publish slides on the `social` branch → store as `generated`.
  * Push (generated posts within the window, at least 10 min ahead):
@@ -41,9 +42,10 @@ import { allowedTags, buildCaption, pickHashtags, validateCaption, validateSlide
 import { CONTENT_FILTER, SOCIAL } from "@/lib/social/config";
 import { generateCopy, moneyAngleAllowed, plainHeadline, templateCopy } from "@/lib/social/copy";
 import { loadAssets, renderCarousel } from "@/lib/social/render";
-import { dailyEyebrow, slotFromId, slotsBetween, ukDay, weekStartUk, weeklyEyebrow, type Slot } from "@/lib/social/schedule";
-import { excludedIds, ineligibleReason, pickRepos } from "@/lib/social/select";
-import { claimPostNow, finishPostNow, getPost, insertPost, postedHistory, postsBetween, releasePostNow, updatePost, type PostNowClaim, type PostRow } from "@/lib/social/store";
+import { dailyEyebrow, slotFromId, slotsBetween, themeEyebrow, ukDay, weekStartUk, weeklyEyebrow, type Slot } from "@/lib/social/schedule";
+import { excludedIds, ineligibleReason, pickRepos, type Selection } from "@/lib/social/select";
+import { themeBlockReason, themeById, themeOrder, themeSub, TRENDING, type Theme } from "@/lib/social/themes";
+import { claimPostNow, finishPostNow, getPost, insertPost, lastTheme, postedHistory, postsBetween, releasePostNow, updatePost, type PostNowClaim, type PostRow } from "@/lib/social/store";
 import type { PostCopy } from "@/lib/social/types";
 import { checkoutDataBranch, DataStore } from "./lib/data-store";
 import { loadMeta, loadStars, META_FILE, STARS_FILE } from "./lib/files";
@@ -51,13 +53,13 @@ import { GitHub } from "./lib/github";
 import { main, runJob, type JobContext } from "./lib/job-run";
 import { requestDeployOnlyRebuild } from "./lib/rebuild";
 import { addPostImages, checkoutSocialBranch, downloadSlides, publishSocialBranch, waitForUrls } from "./lib/social-branch";
-import { dailyCandidates, spamScores, toCandidate, visibleRows, weeklyCandidates } from "./lib/social-data";
+import { dailyCandidates, gainingRows, spamScores, themeCandidates, toCandidate, visibleRows, weeklyCandidates, type CandidateSet, type GainingRow } from "./lib/social-data";
 import type { MetaCache } from "./lib/types";
 import type { StarHistory } from "./lib/star-history";
 
 const MIN = 60_000;
 /** Candidate pools tried in turn until enough safe repos are found (Today then Week for dailies). */
-const POOLS = { daily: [25, 50, 80], weekly: [30, 55, 80] } as const;
+const POOLS = { daily: [25, 50, 80], weekly: [30, 55, 80], theme: [15, 40, 80] } as const;
 /** Generate and push posts whose slot is within this lead time (cron dispatches at T−3h and T−1.5h). */
 export const LEAD_MS = 195 * MIN;
 /** Don't generate a post this close to its slot (it couldn't be checked and pushed in time). */
@@ -131,40 +133,81 @@ export interface Generated {
  * Copy → caption → validation → render for one post. Gemini copy that fails validation falls back
  * to the template; a template that fails too is a bug and throws (the slot then fails cleanly).
  */
-export async function buildPost(slot: Slot, repos: Parameters<typeof generateCopy>[0], now: Date, gemini = true): Promise<Generated> {
+export async function buildPost(slot: Slot, repos: Parameters<typeof generateCopy>[0], now: Date, gemini = true, themeArg: Theme | null = null): Promise<Generated> {
+  // Trending Today keeps the original copy rules and wording.
+  const theme = themeArg && themeArg.id !== TRENDING ? themeArg : null;
   const n = repos.length;
   const moneyOk = moneyAngleAllowed(repos, SOCIAL.moneyWords);
   const tags = pickHashtags(repos, SOCIAL.hashtags);
   const check = (copy: PostCopy) => {
-    const caption = buildCaption(copy, tags, SOCIAL.cta, SOCIAL.promo);
+    const caption = buildCaption(copy, tags, SOCIAL.cta, SOCIAL.promo, theme?.disclaimer);
     const errors = [
-      ...validateCaption(caption, { cta: SOCIAL.cta, promo: SOCIAL.promo, allowedTags: allowedTags(SOCIAL.hashtags), repoNames: repos.map((r) => r.name) }),
-      ...validateSlideCopy(copy, n, { moneyOk, kind: slot.kind }),
+      ...validateCaption(caption, { cta: SOCIAL.cta, promo: SOCIAL.promo, allowedTags: allowedTags(SOCIAL.hashtags), repoNames: repos.map((r) => r.name), theme }),
+      ...validateSlideCopy(copy, n, { moneyOk, kind: slot.kind, theme }),
     ];
     return { caption, errors };
   };
   let copy = gemini
-    ? await generateCopy(repos, slot.kind, { seed: slot.id, now, moneyWords: SOCIAL.moneyWords })
-    : templateCopy(repos, slot.kind, slot.id, now, "gemini disabled");
+    ? await generateCopy(repos, slot.kind, { seed: slot.id, now, moneyWords: SOCIAL.moneyWords, theme })
+    : templateCopy(repos, slot.kind, slot.id, now, "gemini disabled", theme);
   let { caption, errors } = check(copy);
   if (errors.length && copy.source === "ai") {
-    copy = templateCopy(repos, slot.kind, slot.id, now, `ai caption broke the guide: ${errors.slice(0, 2).join("; ")}`);
+    copy = templateCopy(repos, slot.kind, slot.id, now, `ai caption broke the guide: ${errors.slice(0, 2).join("; ")}`, theme);
     ({ caption, errors } = check(copy));
   }
   if (errors.length) throw new Error(`caption/slide copy breaks the content guide: ${errors.join("; ")}`);
-  const eyebrow = slot.kind === "weekly" ? weeklyEyebrow(slot.at, n) : dailyEyebrow(slot.at);
+  const eyebrow = theme ? themeEyebrow(theme.label, slot.at) : slot.kind === "weekly" ? weeklyEyebrow(slot.at, n) : dailyEyebrow(slot.at);
   const assets = await loadAssets(repos);
   const pngs = await renderCarousel(
-    { kind: slot.kind, eyebrow, sub: coverSub(slot, n), repos, copy, handle: SOCIAL.handle, price: priceLabel("story", "GBP"), site: SITE_URL },
+    {
+      kind: slot.kind,
+      eyebrow,
+      sub: theme ? themeSub(theme) : coverSub(slot, n),
+      repos,
+      copy,
+      handle: SOCIAL.handle,
+      price: priceLabel("story", "GBP"),
+      site: SITE_URL,
+      label: theme?.label.toUpperCase(),
+      disclaimer: theme?.disclaimer,
+    },
     assets,
   );
   if (pngs.length !== n + 2) throw new Error(`rendered ${pngs.length} slides, expected ${n + 2}`);
   const altTexts = [
-    `Cover: ${plainHeadline(copy.headline)}`,
+    `Cover: ${plainHeadline(copy.headline)}${theme?.disclaimer ? `. ${theme.disclaimer}` : ""}`,
     ...repos.map((r, i) => `#${i + 1} ${r.owner}/${r.name}: ${copy.repos[i].line}`),
     `${SOCIAL.cta} Full list at ${SITE_URL.replace(/^https?:\/\//, "")}`,
   ];
   return { copy, caption, pngs, altTexts };
+}
+
+/**
+ * The day's theme and its repos: themes in rotation order after the last one, the first that fills
+ * `n` safe repos. `theme` is null when none can (the slot is skipped).
+ */
+export async function pickTheme(
+  db: Db,
+  data: Data,
+  gh: GitHub | null,
+  gaining: readonly GainingRow[],
+  o: { last: string | null; exclude: ReadonlySet<number>; n: number; now: Date; memo?: Map<number, number>; passedOver?: { theme: string; safe: number }[] },
+): Promise<{ theme: Theme | null; set: CandidateSet; sel: Selection }> {
+  let set: CandidateSet = { candidates: [], spamLive: 0, spamErrors: [] };
+  let sel: Selection = { picked: [], skipped: [], short: true };
+  for (const theme of themeOrder(o.last)) {
+    for (const pool of theme.id === TRENDING ? POOLS.daily : POOLS.theme) {
+      set =
+        theme.id === TRENDING
+          ? await dailyCandidates(db, data.hist, data.cache, gh, o.now, pool, o.memo)
+          : await themeCandidates(gaining, theme, data.hist, data.cache, gh, o.now, { pool, exclude: o.exclude, memo: o.memo });
+      sel = pickRepos(set.candidates, { min: o.n, max: o.n, exclude: o.exclude, contentFilter: CONTENT_FILTER });
+      if (!sel.short) return { theme, set, sel };
+      if (theme.id !== TRENDING && set.candidates.length < pool) break; // a deeper pool has nothing more
+    }
+    o.passedOver?.push({ theme: theme.id, safe: set.candidates.filter((c) => !o.exclude.has(c.id) && !ineligibleReason(c, CONTENT_FILTER)).length });
+  }
+  return { theme: null, set, sel };
 }
 
 async function generate(ctx: JobContext, data: Data, now: Date, opts: { dryRun: boolean }) {
@@ -172,6 +215,7 @@ async function generate(ctx: JobContext, data: Data, now: Date, opts: { dryRun: 
   const gh = new GitHub({ log: ctx.log });
   const slots = slotsBetween(new Date(now.getTime() + MIN_GENERATE_AHEAD_MS), new Date(now.getTime() + LEAD_MS), SOCIAL);
   const actions: Record<string, unknown>[] = [];
+  let gaining: GainingRow[] | null = null;
   const toPublish: { id: string; pngs: Buffer[] }[] = [];
   if (env.publishImages && !opts.dryRun) checkoutSocialBranch();
 
@@ -188,26 +232,35 @@ async function generate(ctx: JobContext, data: Data, now: Date, opts: { dryRun: 
       // Score only as deep as needed: most slots fill from the top 25 (live spam checks share
       // GH_PAT's rate limit with the hourly run).
       const memo = new Map<number, number>();
-      let set!: Awaited<ReturnType<typeof dailyCandidates>>;
-      let sel!: ReturnType<typeof pickRepos>;
-      for (const pool of POOLS[slot.kind]) {
-        set =
-          slot.kind === "weekly"
-            ? await weeklyCandidates(db, data.hist, data.cache, gh, weekStartUk(slot.at), now, pool, memo)
-            : await dailyCandidates(db, data.hist, data.cache, gh, now, pool, memo);
-        sel = pickRepos(set.candidates, { min: n, max: n, exclude, contentFilter: CONTENT_FILTER });
-        if (!sel.short) break;
+      let set!: CandidateSet;
+      let sel!: Selection;
+      let theme: Theme | null = null;
+      const passedOver: { theme: string; safe: number }[] = [];
+      if (slot.kind === "weekly") {
+        for (const pool of POOLS.weekly) {
+          set = await weeklyCandidates(db, data.hist, data.cache, gh, weekStartUk(slot.at), now, pool, memo);
+          sel = pickRepos(set.candidates, { min: n, max: n, exclude, contentFilter: CONTENT_FILTER });
+          if (!sel.short) break;
+        }
+      } else {
+        gaining ??= await gainingRows(db);
+        ({ theme, set, sel } = await pickTheme(db, data, gh, gaining, { last: await lastTheme(db, slot.at), exclude, n, now, memo, passedOver }));
       }
-      const meta = { skipped: sel.skipped.slice(0, 40), spamLive: set.spamLive, spamErrors: set.spamErrors.slice(0, 3) };
+      const meta = {
+        ...(theme ? { theme: theme.id, passedOver } : {}),
+        skipped: sel.skipped.slice(0, 40),
+        spamLive: set.spamLive,
+        spamErrors: set.spamErrors.slice(0, 3),
+      };
       if (existing) await db.run("DELETE FROM social_posts WHERE id = ? AND status = 'failed'", [slot.id]);
       if (sel.short) {
         const safe = set.candidates.filter((c) => !exclude.has(c.id) && !ineligibleReason(c, CONTENT_FILTER)).length;
-        const msg = `only ${safe} of ${set.candidates.length} candidates are safe to post (need ${n}); slot skipped`;
+        const msg = passedOver.length ? `no theme has ${n} safe repos today (${passedOver.map((p) => `${p.theme} ${p.safe}`).join(", ")}); slot skipped` : `only ${safe} of ${set.candidates.length} candidates are safe to post (need ${n}); slot skipped`;
         if (!opts.dryRun) await insertPost(db, { id: slot.id, kind: slot.kind, slotAt: slot.at, status: "skipped", error: msg, meta }, now);
         actions.push({ slot: slot.id, action: "skipped", reason: msg });
         continue;
       }
-      const g = await buildPost(slot, sel.picked, now);
+      const g = await buildPost(slot, sel.picked, now, true, theme);
       let slideUrls: string[];
       if (env.publishImages && !opts.dryRun) {
         slideUrls = addPostImages(slot.id, g.pngs, now);
@@ -231,7 +284,7 @@ async function generate(ctx: JobContext, data: Data, now: Date, opts: { dryRun: 
         meta: { ...meta, fallbackReason: g.copy.fallbackReason ?? null, headline: g.copy.headline, altTexts: g.altTexts, title: g.copy.hook },
       };
       if (!opts.dryRun) await insertPost(db, row, now);
-      actions.push({ slot: slot.id, action: opts.dryRun ? "would generate" : "generated", repos: row.repos.map((r) => r.fullName), copy: g.copy.source, fallback: g.copy.fallbackReason });
+      actions.push({ slot: slot.id, action: opts.dryRun ? "would generate" : "generated", theme: theme?.id, repos: row.repos.map((r) => r.fullName), copy: g.copy.source, fallback: g.copy.fallbackReason });
     } catch (e) {
       const msg = (e as Error).message;
       ctx.log(`generation failed for ${slot.id}: ${msg}`);
@@ -273,7 +326,7 @@ async function generate(ctx: JobContext, data: Data, now: Date, opts: { dryRun: 
   ctx.meta.actions = actions;
   if (!slots.length) ctx.setStatus("skipped");
   summary(
-    [`### Carousels: generate`, ``, slots.length ? "" : "No slot within the next 3 h 15 min.", ...actions.map((a) => `- \`${a.slot ?? "-"}\` ${a.action}${a.reason ? `: ${a.reason}` : ""}${a.error ? `: ${a.error}` : ""}${a.repos ? ` (${(a.repos as string[]).join(", ")}; copy ${a.copy})` : ""}`)].join("\n"),
+    [`### Carousels: generate`, ``, slots.length ? "" : "No slot within the next 3 h 15 min.", ...actions.map((a) => `- \`${a.slot ?? "-"}\` ${a.action}${a.theme ? ` [theme ${a.theme}]` : ""}${a.reason ? `: ${a.reason}` : ""}${a.error ? `: ${a.error}` : ""}${a.repos ? ` (${(a.repos as string[]).join(", ")}; copy ${a.copy})` : ""}`)].join("\n"),
   );
 }
 
@@ -282,14 +335,15 @@ async function generate(ctx: JobContext, data: Data, now: Date, opts: { dryRun: 
 // ---------------------------------------------------------------------------
 
 /** Why a post's repos may no longer be posted (hidden, spam, content filter), or null. */
-export async function recheckReason(db: Db, data: Data, gh: GitHub | null, repos: PostRow["repos"], now: Date): Promise<string | null> {
+export async function recheckReason(db: Db, data: Data, gh: GitHub | null, repos: PostRow["repos"], now: Date, theme: Theme | null = null): Promise<string | null> {
   const ids = repos.map((r) => r.id);
   const rows = await visibleRows(db, ids);
   const gone = repos.filter((r) => !rows.has(r.id));
   if (gone.length) return `hidden since generation: ${gone.map((r) => r.fullName).join(", ")}`;
   const { scores } = await spamScores(ids, rows, data.cache, gh, now);
   for (const r of repos) {
-    const why = ineligibleReason(toCandidate(rows.get(r.id)!, 0, [], scores.get(r.id)), CONTENT_FILTER);
+    const c = toCandidate(rows.get(r.id)!, 0, [], scores.get(r.id));
+    const why = ineligibleReason(c, CONTENT_FILTER) ?? (theme ? themeBlockReason(theme, c) : null);
     if (why) return `${r.fullName}: ${why}`;
   }
   return null;
@@ -324,7 +378,7 @@ async function push(ctx: JobContext, data: Data, now: Date, opts: { dryRun: bool
       if (t > LEAD_MS) continue;
       try {
         if (p.status === "pushed") {
-          const why = await recheckReason(db, data, gh, p.repos, now);
+          const why = await recheckReason(db, data, gh, p.repos, now, themeById(p.meta.theme));
           if (why && client) {
             for (const id of Object.values(p.bufferIds)) await client.deletePost(id);
             await updatePost(db, p.id, { status: "skipped", error: `removed from Buffer: ${why}` }, { expect: ["pushed"] });
@@ -337,7 +391,7 @@ async function push(ctx: JobContext, data: Data, now: Date, opts: { dryRun: bool
           actions.push({ post: p.id, action: "waiting", reason: !client ? "BUFFER_API_KEY is not set" : "no Buffer channels in config/social.json" });
           continue;
         }
-        const why = await recheckReason(db, data, gh, p.repos, now);
+        const why = await recheckReason(db, data, gh, p.repos, now, themeById(p.meta.theme));
         if (why) {
           await updatePost(db, p.id, { status: "skipped", error: why }, { expect: ["generated", "failed"] });
           actions.push({ post: p.id, action: "skipped", reason: why });
@@ -482,7 +536,7 @@ export async function postNow(
   client: BufferClient,
   channels: readonly Pick<Channel, "id" | "service">[],
   id: string,
-  opts: { runId: string; clock?: () => Date; recheck: (repos: PostRow["repos"]) => Promise<string | null>; fetchImpl?: typeof fetch; urlCheck?: typeof waitForUrls },
+  opts: { runId: string; clock?: () => Date; recheck: (repos: PostRow["repos"], theme: Theme | null) => Promise<string | null>; fetchImpl?: typeof fetch; urlCheck?: typeof waitForUrls },
 ): Promise<{ ok: boolean; lines: string[]; dueAt?: Date }> {
   const clock = opts.clock ?? (() => new Date());
   const now = clock();
@@ -505,7 +559,7 @@ export async function postNow(
   let bufferIds: Record<string, string> | null = null;
   let dueAt: Date | null = null;
   try {
-    const why = await opts.recheck(p.repos);
+    const why = await opts.recheck(p.repos, themeById(p.meta.theme));
     if (why) throw new Error(`re-check failed, not posting: ${why}`);
     const urlProblem = await (opts.urlCheck ?? waitForUrls)(p.slideUrls);
     if (urlProblem) throw new Error(urlProblem);
@@ -664,7 +718,7 @@ async function cli() {
       const gh = new GitHub({ log: ctx.log });
       const r = await postNow(ctx.db, new BufferClient({ apiKey: env.bufferKey }), SOCIAL.channels, id, {
         runId: process.env.GITHUB_RUN_ID ? `actions-${process.env.GITHUB_RUN_ID}` : `local-${process.pid}`,
-        recheck: (repos) => recheckReason(ctx.db, loadData(), gh, repos, new Date()),
+        recheck: (repos, theme) => recheckReason(ctx.db, loadData(), gh, repos, new Date(), theme),
       });
       ctx.meta.post = id;
       ctx.meta.result = r.ok ? "pushed" : "failed";

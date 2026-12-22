@@ -155,6 +155,39 @@ export function reelsCheckDecision(now: Date, runs: readonly RunInfo[], schedule
   return { dispatch: true, reason: `reel check ${REELS_CHECK_AFTER_MIN} min after the ${REELS.time} UK publish time` };
 }
 
+/**
+ * Launch posts and the promo Story (extras.yml, own concurrency group, dispatched alongside plan()'s
+ * choice like reels): once an hour 08:00–20:00 UK, plus one run 30 min after each live post to read
+ * it back from Buffer.
+ */
+export const EXTRAS = { workflow: "extras.yml", fromHour: 8, toHour: 20, checkAfterMin: 30, storyTime: "12:00" } as const;
+
+export interface ExtrasPostRow {
+  id: string;
+  slot_at: string;
+  status: string;
+  note: string | null;
+  link: string | null;
+  updated_at: string;
+}
+
+export function extrasDecision(now: Date, runs: readonly RunInfo[], live: readonly ExtrasPostRow[]): { dispatch: boolean; reason: string } {
+  const t = now.getTime();
+  const mine = runs.filter((r) => r.workflow === EXTRAS.workflow);
+  const busy = mine.find(isActive);
+  if (busy) return { dispatch: false, reason: `extras run ${busy.id} is already ${busy.status}` };
+  const ranSince = (from: number) => mine.some((r) => r.conclusion !== "cancelled" && Date.parse(r.createdAt) >= from);
+  for (const p of live) {
+    const check = Date.parse(p.slot_at) + EXTRAS.checkAfterMin * MIN;
+    if (["SCHEDULED", "CHECK", "IN_FLIGHT"].includes(p.status) && t >= check && t < check + HOUR && !ranSince(check)) return { dispatch: true, reason: `check ${p.id} ${EXTRAS.checkAfterMin} min after its time` };
+  }
+  const hour = Math.floor(ukClock(now).minutes / 60);
+  if (hour < EXTRAS.fromHour || hour > EXTRAS.toHour) return { dispatch: false, reason: "outside the extras hours" };
+  // The UK is a whole number of hours from UTC, so UTC hours start with UK hours.
+  if (ranSince(Math.floor(t / HOUR) * HOUR)) return { dispatch: false, reason: "extras already ran this hour" };
+  return { dispatch: true, reason: `hourly launch check and Story (${EXTRAS.fromHour}:00–${EXTRAS.toHour}:00 UK)` };
+}
+
 // ---------------------------------------------------------------------------
 // Alerts (/health): a post that didn't go out must show up, not stay silent
 // ---------------------------------------------------------------------------
@@ -164,7 +197,7 @@ export const ALERT_AFTER_MS = 60 * MIN;
 const ALERT_WINDOW_MS = 48 * HOUR;
 
 export interface Alert {
-  kind: "social" | "reels" | "buffer";
+  kind: "social" | "reels" | "buffer" | "extras";
   message: string;
   /** When the problem became an alert (ms): tick() logs it to dispatch_log on the first tick after. */
   since: number | null;
@@ -268,6 +301,56 @@ export function reelsAlerts(now: Date, rows: readonly ReelRow[], live: boolean):
     const [y, m, d] = day.split("-").map(Number);
     const cut = ukWallToUtc(y, m, d, Number(REELS.window.cutoff.slice(0, 2)), Number(REELS.window.cutoff.slice(3))).getTime() + 15 * MIN;
     alerts.push({ kind: "reels", message: `reel ${day} ${REELS.slot}: nothing recorded by the ${REELS.window.cutoff} UK cutoff (did reels.yml run?)`, since: cut });
+  }
+  return alerts;
+}
+
+const EXTRAS_BAD = ["ERROR", "CHECK", "NEEDS_REVIEW"];
+
+export interface LaunchCheckRow {
+  at: string;
+  status: string;
+  result: string | null;
+  sources: Record<string, number | string>;
+}
+
+/**
+ * Live launch posts and Stories of the last 48 h that went wrong or aren't confirmed sent an hour
+ * after their time, a day without its Story once Stories are running, and launch checks that have
+ * stopped. Dry-run never alerts.
+ */
+export function extrasAlerts(
+  now: Date,
+  o: { launches: readonly ExtrasPostRow[]; stories: readonly ExtrasPostRow[]; lastCheck: LaunchCheckRow | null; launchesLive: boolean; storyLive: boolean },
+): Alert[] {
+  const t = now.getTime();
+  const alerts: Alert[] = [];
+  const posts = (what: string, rows: readonly ExtrasPostRow[]) => {
+    for (const r of rows) {
+      const slot = Date.parse(r.slot_at);
+      if (slot < t - ALERT_WINDOW_MS) continue;
+      const note = r.note ? `: ${r.note.slice(0, 200)}` : "";
+      if (EXTRAS_BAD.includes(r.status)) alerts.push({ kind: "extras", message: `${what} ${r.id}: ${r.status}${note}`, since: Date.parse(r.updated_at) });
+      // A failure before the slot is retried by the next hourly run.
+      else if (["FAILED", "PREPARING"].includes(r.status) && slot <= t) alerts.push({ kind: "extras", message: `${what} ${r.id}: did not go out${note}`, since: slot });
+      else if (["SCHEDULED", "IN_FLIGHT"].includes(r.status) && slot + ALERT_AFTER_MS <= t) alerts.push({ kind: "extras", message: `${what} ${r.id}: not confirmed sent by Buffer`, since: slot + ALERT_AFTER_MS });
+    }
+  };
+  if (o.launchesLive) posts("launch post", o.launches);
+  if (o.storyLive) {
+    posts("promo Story", o.stories);
+    const { date } = ukClock(now);
+    const [y, m, d] = date.split("-").map(Number);
+    const slot = ukWallToUtc(y, m, d, hmMinutes(EXTRAS.storyTime) / 60, 0).getTime();
+    const ids = o.stories.map((s) => s.id);
+    // Only once a live Story has existed: switching to live in the afternoon isn't a miss.
+    if (t >= slot && ids.length && !ids.includes(`story-${date}`)) alerts.push({ kind: "extras", message: `promo Story ${date}: nothing was prepared (did extras.yml run?)`, since: slot });
+  }
+  const hour = ukClock(now).minutes / 60;
+  if (o.launchesLive && hour >= EXTRAS.fromHour + 3 && hour <= EXTRAS.toHour + 1) {
+    const last = o.lastCheck ? Date.parse(o.lastCheck.at) : 0;
+    if (t - last > 3 * HOUR) alerts.push({ kind: "extras", message: `launch check: ${last ? `last ran ${o.lastCheck!.at}` : "never ran"}`, since: last ? last + 3 * HOUR : null });
+    else if (o.lastCheck!.status === "failed") alerts.push({ kind: "extras", message: `launch check failed${o.lastCheck!.result ? `: ${o.lastCheck!.result.slice(0, 200)}` : ""}`, since: last });
   }
   return alerts;
 }

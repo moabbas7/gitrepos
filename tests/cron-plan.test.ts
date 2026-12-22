@@ -17,6 +17,10 @@ import {
   type ReelRow,
   type RunInfo,
   type Workflow,
+  EXTRAS,
+  extrasAlerts,
+  extrasDecision,
+  type ExtrasPostRow,
 } from "../cron/src/plan";
 
 const at = (iso: string) => new Date(iso);
@@ -285,6 +289,57 @@ describe("reel alerts", () => {
     expect(reelsCheckDecision(at("2026-12-15T21:30:00Z"), [r("2026-12-15T21:20:05Z")], true).dispatch).toBe(false);
     expect(reelsCheckDecision(at("2026-12-15T21:30:00Z"), [r("2026-12-15T20:20:05Z")], true).dispatch).toBe(true);
     expect(reelsCheckDecision(at("2026-12-15T21:50:00Z"), [], true).dispatch).toBe(false);
+  });
+});
+
+describe("extras.yml (launch posts and the promo Story)", () => {
+  const ran = (createdAt: string, over: Partial<RunInfo> = {}): RunInfo => ({ id: 9, workflow: "extras.yml", status: "completed", conclusion: "success", createdAt, event: "workflow_dispatch", ...over });
+  const post = (over: Partial<ExtrasPostRow>): ExtrasPostRow => ({ id: "story-2026-12-22", slot_at: "2026-12-22T12:00:00.000Z", status: "SCHEDULED", note: null, link: null, updated_at: "2026-12-22T08:05:00.000Z", ...over });
+  const go = (iso: string, runs: RunInfo[] = [], live: ExtrasPostRow[] = []) => extrasDecision(at(iso), runs, live).dispatch;
+
+  it("matches the configs", () => {
+    const story = JSON.parse(readFileSync("config/story.json", "utf8"));
+    expect(EXTRAS.storyTime).toBe(story.time);
+    expect(story.mode).toBe("dry-run");
+  });
+
+  it("runs once an hour, 08:00–20:00 UK (GMT and BST)", () => {
+    expect(go("2026-12-22T07:50:00Z")).toBe(false);
+    expect(go("2026-12-22T08:00:00Z")).toBe(true);
+    expect(go("2026-12-22T08:10:00Z", [ran("2026-12-22T08:00:05Z")])).toBe(false);
+    expect(go("2026-12-22T08:10:00Z", [ran("2026-12-22T08:00:05Z", { conclusion: "cancelled" })])).toBe(true);
+    expect(go("2026-12-22T09:00:00Z", [ran("2026-12-22T08:00:05Z")])).toBe(true);
+    expect(go("2026-12-22T09:00:00Z", [ran("2026-12-22T08:50:05Z", { status: "in_progress", conclusion: null })])).toBe(false);
+    expect(go("2026-12-22T20:00:00Z")).toBe(true);
+    expect(go("2026-12-22T21:00:00Z")).toBe(false);
+    expect(go("2026-07-14T07:00:00Z")).toBe(true); // 08:00 BST
+    expect(go("2026-07-14T06:50:00Z")).toBe(false);
+  });
+
+  it("reads a live post back once, 30 min after its time", () => {
+    const noon = [ran("2026-12-22T12:00:05Z")];
+    expect(go("2026-12-22T12:20:00Z", noon, [post({})])).toBe(false);
+    expect(go("2026-12-22T12:30:00Z", noon, [post({})])).toBe(true);
+    expect(go("2026-12-22T12:40:00Z", [...noon, ran("2026-12-22T12:30:05Z")], [post({})])).toBe(false);
+    expect(go("2026-12-22T12:30:00Z", noon, [post({ status: "PUBLISHED" })])).toBe(false);
+  });
+
+  it("alerts on live problems only", () => {
+    const base = { launches: [], stories: [], lastCheck: { at: "2026-12-22T12:00:00Z", status: "success", result: "no new launch", sources: {} }, launchesLive: true, storyLive: true };
+    const msgs = (iso: string, o: Partial<Parameters<typeof extrasAlerts>[1]>) => extrasAlerts(at(iso), { ...base, ...o }).map((a) => a.message);
+    const now = "2026-12-22T13:30:00Z";
+    expect(msgs(now, { stories: [post({ status: "PUBLISHED" })] })).toEqual([]);
+    expect(msgs("2026-12-22T12:40:00Z", { stories: [post({})] })).toEqual([]);
+    expect(msgs(now, { stories: [post({})] })[0]).toMatch(/not confirmed sent/);
+    expect(msgs(now, { stories: [post({ status: "NEEDS_REVIEW", note: "not automatic publishing" })] })[0]).toMatch(/NEEDS_REVIEW: not automatic/);
+    expect(msgs("2026-12-22T09:30:00Z", { stories: [post({ status: "FAILED" })] })).toEqual([]); // retried before noon
+    expect(msgs(now, { stories: [post({ status: "FAILED", note: "timeout" })] })[0]).toMatch(/did not go out: timeout/);
+    expect(msgs(now, { stories: [post({ id: "story-2026-12-21", slot_at: "2026-12-21T12:00:00.000Z", status: "PUBLISHED" })] })[0]).toMatch(/nothing was prepared/);
+    expect(msgs(now, {})).toEqual([]); // just switched to live
+    expect(msgs(now, { launches: [post({ id: "launch-x", status: "CHECK" })] })[0]).toMatch(/launch post launch-x: CHECK/);
+    expect(msgs("2026-12-22T15:30:00Z", {})[0]).toMatch(/launch check: last ran/);
+    expect(msgs(now, { lastCheck: { ...base.lastCheck, status: "failed" } })[0]).toMatch(/launch check failed/);
+    expect(msgs(now, { stories: [post({ status: "ERROR" })], lastCheck: null, launchesLive: false, storyLive: false })).toEqual([]);
   });
 });
 

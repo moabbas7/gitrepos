@@ -43,9 +43,25 @@ function Post({ post, eager }: { post: LatestPost; eager: boolean }) {
       <div className="min-w-0 flex-1">
         <h2 className="text-[19px] leading-snug tracking-[-0.02em]">{post.title}</h2>
         <p className="gr-num mt-1 text-xs text-fg/50">
-          <time dateTime={post.slotAt}>{latestWhen(post.slotAt)}</time> UK · {post.kind === "weekly" ? "Weekly top 10" : post.kind === "reel" ? "Reel" : "Daily"}
+          <time dateTime={post.slotAt}>{latestWhen(post.slotAt)}</time> UK · {post.kind === "weekly" ? "Weekly top 10" : post.kind === "reel" ? "Reel" : post.kind === "launch" ? "Launch" : "Daily"}
         </p>
-        <ol className="mt-3 grid gap-2.5">
+        {post.source && (
+          <p className="mt-2 text-sm">
+            <a
+              href={post.source.url}
+              target="_blank"
+              rel="noopener"
+              className="group inline-flex items-center gap-0.5 rounded-sm font-medium text-g1 decoration-g1 underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-g1"
+            >
+              Read the announcement on {post.source.label}
+              <ArrowUpRight
+                className="size-3.5 transition-transform duration-200 ease-gr group-hover:translate-x-0.5 group-hover:-translate-y-0.5 motion-reduce:transition-none motion-reduce:group-hover:translate-none"
+                aria-hidden
+              />
+            </a>
+          </p>
+        )}
+        <ol className="mt-3 grid gap-2.5 empty:hidden">
           {post.repos.map((r, i) => {
             const gh = `https://github.com/${r.owner}/${r.name}`;
             return (

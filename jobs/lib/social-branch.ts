@@ -41,9 +41,9 @@ export function checkoutSocialBranch(repoDir = process.cwd()) {
   }
 }
 
-/** Slot date in a post id (daily-2026-12-14-0621 / weekly-2026-12-18), or null. */
+/** Slot date in a post id (daily-2026-12-14-0621 / weekly-2026-12-18 / launch-2026-12-22-… / story-2026-12-22), or null. */
 export function postIdDate(id: string): Date | null {
-  const m = /^(?:daily|weekly)-(\d{4}-\d{2}-\d{2})/.exec(id);
+  const m = /^(?:daily|weekly|launch|story)-(\d{4}-\d{2}-\d{2})/.exec(id);
   return m ? new Date(`${m[1]}T00:00:00Z`) : null;
 }
 

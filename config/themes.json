@@ -1,0 +1,162 @@
+{
+  "$comment": "Daily carousel themes (06:21 UK), one per day in this order (lib/social/themes.ts, brand/content-guide.md §6). A theme that can't fill 5 good repos is passed over for the next one. match: a repo needs one of these GitHub topics, or one of these phrases in its name/description. exclude: whole words/phrases anywhere in its text. only: a hand-checked list (nothing else is ever picked). hooks: cover headlines, [[gradient]] words, 3-10 words, any number must be 5.",
+  "defaults": { "minStars": 1000, "minAgeDays": 90 },
+  "themes": [
+    { "id": "trending", "label": "Trending today" },
+    {
+      "id": "claude-mcp",
+      "label": "Claude, plugins & MCP",
+      "about": "Claude Code and AI coding plugins, skills and MCP servers",
+      "match": {
+        "topics": ["claude-code", "claude-skills", "claude-code-plugin", "claude-code-skills", "claude-plugin", "mcp-server", "mcp-servers", "agent-skills", "claude-code-plugins"],
+        "phrases": ["claude code", "claude skill", "claude skills", "claude plugin", "mcp server", "mcp servers", "agent skills", "model context protocol"]
+      },
+      "hooks": ["5 Claude Code plugins you [[should know about]]", "5 AI coding add-ons [[worth installing]] today", "Get more out of [[Claude Code]] with these 5", "5 tools that make AI coding [[faster]]"]
+    },
+    {
+      "id": "free-alternatives",
+      "label": "Free alternatives",
+      "about": "free, open-source alternatives to paid apps",
+      "match": {
+        "topics": ["open-source-alternative", "alternative"],
+        "phrases": ["alternative to", "open source alternative", "opensource alternative", "free alternative", "self hosted alternative", "alternative for", "replacement for", "elevenlabs alternative", "notion alternative", "figma alternative"]
+      },
+      "hooks": ["Free alternatives to [[apps you pay for]]", "5 free apps that could [[replace a subscription]]", "Stop paying for software: [[try these 5]]", "5 open-source swaps for [[expensive apps]]"]
+    },
+    {
+      "id": "side-hustle",
+      "label": "Make money & side hustles",
+      "about": "tools for side hustles, freelancing, selling online and running a small business",
+      "money": true,
+      "match": {
+        "topics": ["ecommerce", "e-commerce", "invoice", "invoicing", "shopify", "freelance", "payments", "billing", "newsletter", "seo", "marketing", "crm", "saas-boilerplate", "point-of-sale", "affiliate", "monetization", "online-store", "email-marketing", "marketing-automation", "social-media-management", "erp"],
+        "phrases": ["e commerce", "ecommerce", "invoice", "invoices", "invoicing", "freelancers", "online store", "seo", "marketing", "crm", "newsletter", "saas boilerplate", "monetize", "earn money", "side hustle", "side project", "payments platform", "youtube automation", "faceless"]
+      },
+      "exclude": ["crypto", "cryptocurrency", "bitcoin", "ethereum", "solana", "blockchain", "web3", "nft", "defi", "token", "airdrop", "wallet", "trading", "trader", "traders", "forex", "stocks", "quant", "arbitrage", "betting", "gambling", "casino", "lottery", "poker", "mlm", "pyramid", "multi level marketing", "bulk", "mass message", "mass messaging", "mass dm", "auto dm", "spam", "spammer", "cold email", "email scraper", "lead scraper", "scraper", "scrapers", "scraping", "crawlers", "follower bot", "followers", "auto liker", "account creator", "captcha", "broadcast", "broadcasts", "firewall", "waf"],
+      "hooks": ["[[Make money while you sleep]] with these 5 repos", "5 repos for your next [[side hustle]]", "5 open-source tools to [[start selling online]]", "Run a [[one-person business]] with these 5 repos"]
+    },
+    {
+      "id": "agents-devtools",
+      "label": "AI agents & dev tools",
+      "about": "AI agents, self-hosted apps and developer tools",
+      "match": {
+        "topics": ["ai-agents", "ai-agent", "self-hosted", "selfhosted", "homelab", "developer-tools", "devtools", "agent-framework"],
+        "phrases": ["ai agents", "ai agent", "self hosted", "developer tool", "developer tools", "homelab"]
+      },
+      "hooks": ["5 AI agents and dev tools [[to try today]]", "5 tools developers are [[setting up right now]]", "Upgrade your dev setup with [[these 5]]", "5 open-source tools to [[run yourself]]"]
+    },
+    {
+      "id": "chatgpt-meta",
+      "label": "ChatGPT & Meta AI",
+      "about": "tools that work with ChatGPT, OpenAI or Meta's Llama and apps",
+      "match": {
+        "topics": ["chatgpt", "openai", "openai-api", "gpt", "chatgpt-api", "llama", "llama3", "llama4", "meta-ai", "codex", "whisper"],
+        "phrases": ["chatgpt", "openai", "meta ai", "llama", "whisper", "codex"]
+      },
+      "exclude": ["jailbreak", "jailbreaks", "free api key", "reverse proxy", "account pool", "uncensored", "token pool", "anti detect", "free tokens", "free llm", "free models", "free model endpoints", "free access"],
+      "hooks": ["5 ChatGPT and Llama tools [[worth trying]]", "Do more with [[ChatGPT]] using these 5 repos", "5 free tools for [[ChatGPT and Meta AI]]", "5 AI tools that go [[beyond the chat box]]"]
+    },
+    {
+      "id": "hidden-gems",
+      "label": "Hidden gems",
+      "about": "smaller, lesser-known repos that are gaining momentum",
+      "minStars": 500,
+      "maxStars": 10000,
+      "minAgeDays": 60,
+      "hooks": ["5 hidden gems [[on GitHub]] right now", "5 GitHub repos [[almost nobody]] talks about", "Small repos that deserve [[more attention]]", "5 underrated repos [[worth saving]]"]
+    },
+    {
+      "id": "build-your-own",
+      "label": "Build your own X",
+      "about": "open-source clones and from-scratch rebuilds of popular apps",
+      "match": {
+        "topics": ["clone", "build-your-own", "build-your-own-x", "from-scratch", "clone-app", "recreation"],
+        "phrases": ["from scratch", "build your own", "clone of", "clone", "rebuilt in", "rewritten in", "craft your own", "train your own"]
+      },
+      "exclude": ["voice cloning", "voice clone", "clone voices", "clone voice", "clone dictate", "git clone", "dns"],
+      "hooks": ["Build your own version of [[popular apps]]", "5 famous apps, [[rebuilt in the open]]", "Learn how big apps work [[from scratch]]", "5 repos to [[build your own]] anything"]
+    },
+    {
+      "id": "automate",
+      "label": "Automate your work",
+      "about": "tools that automate boring, repetitive work",
+      "match": {
+        "topics": ["automation", "workflow-automation", "browser-automation", "rpa", "n8n", "workflow-engine", "no-code", "low-code", "task-scheduler", "home-automation"],
+        "phrases": ["automation", "automate", "automates", "automated workflows", "workflow automation", "scheduler", "no code"]
+      },
+      "exclude": ["pentest", "pentesting", "hacking", "penetration", "red team", "captcha", "undetected", "stealth", "anti detect", "account creator", "account pool", "multi account", "antigravity", "quant", "bulk", "follower"],
+      "hooks": ["[[Automate]] your boring work with these 5", "5 repos that do the [[boring stuff]] for you", "Never do these tasks [[by hand]] again", "5 automation tools [[worth setting up]]"]
+    },
+    {
+      "id": "learn",
+      "label": "Learn to code",
+      "about": "free resources for learning to code and growing a tech career",
+      "match": {
+        "topics": ["tutorial", "tutorials", "course", "learning", "roadmap", "interview", "interview-questions", "interview-preparation", "education", "curriculum", "exercises", "learn-to-code", "computer-science", "coding-interviews", "career"],
+        "phrases": ["learn to code", "course", "curriculum", "tutorial", "tutorials", "roadmap", "interview", "interviews", "for beginners", "learn programming"]
+      },
+      "hooks": ["Learn to code [[for free]] with these 5", "5 free repos to [[level up your career]]", "5 GitHub repos [[better than a course]]", "Start coding with [[these 5 repos]]"]
+    },
+    {
+      "id": "design-ui",
+      "label": "Design & UI",
+      "about": "design, UI and front-end tools",
+      "match": {
+        "topics": ["design-system", "ui-components", "ui-library", "tailwindcss", "component-library", "figma", "icons", "design-tools", "shadcn", "shadcn-ui", "web-design", "ui-design", "ux", "design"],
+        "phrases": ["design system", "ui components", "component library", "icons", "ui library", "design tool", "design skills", "ui ux", "designers", "figma"]
+      },
+      "hooks": ["5 design tools that make your UI [[look better]]", "Make your app [[look professional]] with these 5", "5 UI repos every builder [[should save]]", "5 free tools for [[better design]]"]
+    },
+    {
+      "id": "privacy-security",
+      "label": "Privacy & security",
+      "about": "tools that protect your privacy, passwords and data",
+      "match": {
+        "topics": ["password-manager", "vpn", "end-to-end-encryption", "e2ee", "adblock", "ad-blocker", "2fa", "encryption", "privacy-tools", "wireguard", "adblocker", "secure-messaging", "tor"],
+        "phrases": ["privacy tool", "privacy tools", "privacy focused browser", "private messenger", "password manager", "vpn", "end to end encrypted", "end to end encryption", "ad blocker", "ad blocking", "tracker blocker", "tracking protection", "file encryption", "encrypted backup", "encrypted backups"]
+      },
+      "exclude": ["pentest", "pentesting", "penetration", "hacking", "exploit", "exploits", "exploitation", "red team", "osint", "bypass", "censorship circumvention", "v2ray", "xray", "clash", "reverse engineer", "reverse engineering", "llm", "llms", "tokens", "free nodes", "proxy nodes", "watermark", "watermarks", "prompts", "codex", "coding agent", "app store", "optimizer", "optimization tool"],
+      "hooks": ["5 privacy tools [[worth installing]] today", "Take back your [[privacy]] with these 5", "5 free tools that [[protect your data]]", "Keep your data [[yours]] with these 5"]
+    },
+    {
+      "id": "mac-iphone",
+      "label": "Mac & iPhone apps",
+      "about": "open-source apps for Mac and iPhone",
+      "match": {
+        "topics": ["macos", "macos-app", "ios", "ios-app", "swiftui", "menubar", "menu-bar", "iphone", "mac"],
+        "phrases": ["for macos", "macos app", "mac app", "for mac", "iphone", "ios app", "menu bar", "menubar"]
+      },
+      "exclude": ["hackintosh", "jailbreak", "jailbroken", "sideload", "sideloading", "ipa", "bypass", "docker macos", "activation", "windows", "linux", "android", "clash", "v2ray", "xray", "proxy"],
+      "hooks": ["5 free apps your [[Mac or iPhone]] needs", "5 open-source apps for [[Apple users]]", "Free Mac and iPhone apps [[worth installing]]", "5 apps for Apple users you [[won't find in ads]]"]
+    },
+    {
+      "id": "games",
+      "label": "Games & game engines",
+      "about": "open-source games and game engines",
+      "match": {
+        "topics": ["game-engine", "game-development", "gamedev", "godot", "game-engine-3d", "game-engine-2d", "open-source-game", "bevy", "godot-engine", "roguelike", "strategy-game", "gameengine"],
+        "phrases": ["game engine", "open source game", "open source games", "game development", "game dev", "tower defense", "physics engine", "game framework", "strategy game"]
+      },
+      "exclude": ["cheat", "cheats", "cheating", "aimbot", "wallhack", "esp", "trainer", "hack", "hacks", "hacking", "mod loader", "mod menu", "modding", "mods", "mod manager", "mod", "roblox", "launcher", "recompilation", "recompiled", "decompilation", "decompiled", "decompile", "port of", "native port", "pc port", "xbox", "playstation", "ps4", "ps5", "nintendo", "switch", "emulator", "emulation", "rom", "roms", "gta", "grand theft auto", "speed modifier", "speedhack", "idler", "idle steam", "farming", "auto clicker", "autoclicker", "bot", "bots", "drm", "denuvo", "crack", "repack", "repacks", "torrent", "torrents", "private server", "multiplayer mod", "injector"],
+      "hooks": ["5 open-source games and engines [[to try]]", "Make your own game with [[these 5 repos]]", "5 game dev repos [[worth your weekend]]", "Free tools for [[building games]]"]
+    },
+    {
+      "id": "hacking",
+      "label": "Ethical hacking & security",
+      "about": "established tools and learning resources for ethical hacking and security testing",
+      "minStars": 1000,
+      "minAgeDays": 180,
+      "disclaimer": "For educational purposes only. Only test systems you own or have permission to test.",
+      "only": [
+        "NationalSecurityAgency/ghidra", "projectdiscovery/nuclei", "projectdiscovery/subfinder", "projectdiscovery/httpx", "projectdiscovery/katana", "aquasecurity/trivy", "sqlmapproject/sqlmap", "nmap/nmap",
+        "OWASP/CheatSheetSeries", "OWASP/wstg", "OWASP/owasp-mastg", "OWASP/Top10", "juice-shop/juice-shop", "zaproxy/zaproxy", "digininja/DVWA", "vulhub/vulhub",
+        "swisskyrepo/PayloadsAllTheThings", "danielmiessler/SecLists", "Hack-with-Github/Awesome-Hacking", "trimstray/the-book-of-secret-knowledge", "enaqx/awesome-pentest", "sbilly/awesome-security", "apsdehal/awesome-ctf", "jivoi/awesome-osint",
+        "HackTricks-wiki/hacktricks", "radareorg/radare2", "rizinorg/cutter", "x64dbg/x64dbg", "wireshark/wireshark", "gchq/CyberChef", "NVIDIA/garak", "usestrix/strix", "KeygraphHQ/shannon", "GreyDGL/PentestGPT",
+        "mitmproxy/mitmproxy", "semgrep/semgrep", "gitleaks/gitleaks", "trufflesecurity/trufflehog", "google/osv-scanner", "prowler-cloud/prowler", "wazuh/wazuh", "ffuf/ffuf", "OJ/gobuster", "frida/frida",
+        "volatilityfoundation/volatility3", "Gallopsled/pwntools", "smicallef/spiderfoot", "laramies/theHarvester", "sherlock-project/sherlock", "soxoj/maigret"
+      ],
+      "exclude": ["malware builder", "rat", "remote access trojan", "remote administration tool", "stealer", "info stealer", "infostealer", "token grabber", "keylogger", "keyloggers", "phishing kit", "phishing page", "phishing pages", "phishing tool", "ddos", "dos attack", "stresser", "booter", "botnet", "ransomware", "crypter", "carding", "carder", "cc checker", "credit card", "account cracker", "account checker", "combo list", "credential stuffing", "password cracker", "brute force instagram", "instagram hack", "instagram hacker", "hack instagram", "whatsapp hack", "whatsapp hacker", "hack whatsapp", "facebook hack", "hack facebook", "snapchat hack", "gmail hack", "spyware", "stalkerware", "spy on", "camera hack", "jailbreak", "sms bomber", "bomber", "undetectable", "fud", "av bypass", "edr bypass"],
+      "hooks": ["5 hacking tools security pros [[actually use]]", "Learn [[ethical hacking]] with these 5 repos", "5 open-source tools for [[security testing]]", "Start in [[cyber security]] with these 5 repos"]
+    }
+  ]
+}

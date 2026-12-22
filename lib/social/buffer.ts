@@ -233,6 +233,15 @@ export class BufferClient {
     return toPost(r.post);
   }
 
+  /** Instagram post type as Buffer stored it ("post", "story", "reel"), or null. */
+  async getPostType(id: string): Promise<string | null> {
+    const r = await this.gql<{ post: { metadata?: { type?: string | null } | null } | null }>(
+      "query($input: PostInput!) { post(input: $input) { id metadata { __typename ... on InstagramPostMetadata { type } } } }",
+      { input: { id } },
+    );
+    return r.post?.metadata?.type ?? null;
+  }
+
   /** Reads the input types we use (one request, cached). */
   async schemaCheck(): Promise<SchemaInfo> {
     if (this.schema) return this.schema;
@@ -253,26 +262,29 @@ export class BufferClient {
   }
 
   /** The createPost input for one channel (exported for tests and the dry run). */
-  async buildInput(p: { channel: Pick<Channel, "id" | "service">; text: string; dueAt: Date | null; assetIds: string[]; title: string; altTexts: string[] }) {
+  async buildInput(p: { channel: Pick<Channel, "id" | "service">; text: string; dueAt: Date | null; assetIds: string[]; title: string; altTexts: string[]; type?: "post" | "story" }) {
+    const story = p.type === "story";
     const s = await this.schemaCheck();
     if (s.problems.length) throw new BufferError(`Buffer schema changed: ${s.problems.join("; ")}`);
     const has = (name: string) => s.createPost.some((f) => f.name === name);
     const input: Record<string, unknown> = {
-      text: p.text,
+      // A Story is the image and nothing else: no text field at all.
+      ...(story ? {} : { text: p.text }),
       channelId: p.channel.id,
       // dueAt null: a draft (draft test), never in the publishing schedule.
       ...(p.dueAt ? { mode: "customScheduled", dueAt: p.dueAt.toISOString() } : { mode: "addToQueue", saveToDraft: true }),
       assets: p.assetIds.map((id, i) => ({
-        image: s.image.some((f) => f.name === "metadata") ? { id, metadata: { altText: p.altTexts[i] ?? "Carousel slide" } } : { id },
+        image: !story && s.image.some((f) => f.name === "metadata") ? { id, metadata: { altText: p.altTexts[i] ?? "Carousel slide" } } : { id },
       })),
     };
     if (!p.dueAt && !has("saveToDraft")) throw new BufferError('Buffer schema has no CreatePostInput "saveToDraft"');
     if (has("schedulingType")) input.schedulingType = "automatic";
     if (has("needsApproval")) input.needsApproval = false;
+    if (story && (p.channel.service !== "instagram" || !has("metadata"))) throw new BufferError("Buffer can't take an Instagram Story on this channel");
     if (has("metadata")) {
       if (p.channel.service === "instagram") {
         if (!s.instagram) throw new BufferError("Buffer schema has no InstagramPostMetadataInput");
-        input.metadata = { instagram: { type: "post", shouldShareToFeed: true } };
+        input.metadata = { instagram: story ? { type: "story", shouldShareToFeed: false } : { type: "post", shouldShareToFeed: true } };
       } else if (p.channel.service === "tiktok") {
         if (!s.tiktok) throw new BufferError("Buffer schema has no TikTokPostMetadataInput");
         input.metadata = { tiktok: { title: p.title.slice(0, 90) } };

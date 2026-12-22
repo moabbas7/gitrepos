@@ -11,6 +11,7 @@ import { inClauseChunks } from "@/lib/db/limits";
 import type { Db } from "@/lib/db/types";
 import { VISIBLE_REPO_SQL } from "@/lib/site-data/hidden";
 import type { Candidate } from "@/lib/social/select";
+import { themeFit, type Theme } from "@/lib/social/themes";
 import type { GitHub } from "./github";
 import { verdictFromSignals, verdictIsFresh } from "./spam";
 import { seriesGains, starsAt, type StarHistory } from "./star-history";
@@ -173,6 +174,59 @@ export async function dailyCandidates(db: Db, hist: StarHistory, cache: MetaCach
     return toCandidate(r, g?.gains.today ?? 0, g?.spark ?? [], scores.get(id));
   });
   return { candidates, spamLive: live, spamErrors: errors };
+}
+
+export type GainingRow = RepoRow & { gained_24h: number; gained_7d: number };
+
+/** Every visible repo gaining stars both today and this week, biggest 7-day gain first (one read per run). */
+export async function gainingRows(db: Db): Promise<GainingRow[]> {
+  return db.all<GainingRow>(
+    `SELECT id, owner, name, description, summary, summary_source, language, topics, stars, avatar_url, created_at,
+            is_archived, is_fork, is_empty, gained_24h, gained_7d,
+            EXISTS (SELECT 1 FROM repo_blocklist b WHERE b.action = 'allow' AND (b.full_name = repos.full_name OR b.repo_id = repos.id)) AS allowed
+       FROM repos
+      WHERE gained_24h > 0 AND gained_7d > 0 AND is_archived = 0 AND is_fork = 0 AND is_empty = 0 AND ${VISIBLE_REPO_SQL}
+      ORDER BY gained_7d DESC, id`,
+  );
+}
+
+const themeRepo = (r: RepoRow) => ({
+  owner: r.owner,
+  name: r.name,
+  description: r.description,
+  summary: r.summary_source === "ai" ? r.summary : null,
+  topics: topics(r.topics),
+  stars: r.stars,
+  createdAt: r.created_at,
+});
+
+/**
+ * Theme candidates: repos that fit the theme (themeFit), those whose own text says so first, then
+ * by 7-day gain, one repo per owner. `exclude` (posted recently) is dropped before spam scoring to save API calls.
+ */
+export async function themeCandidates(
+  rows: readonly GainingRow[],
+  theme: Theme,
+  hist: StarHistory,
+  cache: MetaCache,
+  gh: GitHub | null,
+  now: Date,
+  opts: { pool: number; exclude: ReadonlySet<number>; memo?: Map<number, number> },
+): Promise<CandidateSet> {
+  const owners = new Set<string>();
+  const fits = rows
+    .filter((r) => !opts.exclude.has(r.id))
+    .map((r) => {
+      const g = hist[r.id] ? seriesGains(hist[r.id], now, r.created_at) : null;
+      return { r, fit: themeFit(theme, themeRepo(r), now), today: g?.gains.today ?? r.gained_24h, spark: g?.spark ?? [] };
+    })
+    .filter((x) => x.fit > 0 && x.today > 0)
+    .sort((a, b) => b.fit - a.fit || b.r.gained_7d - a.r.gained_7d)
+    .filter((x) => !owners.has(x.r.owner.toLowerCase()) && !!owners.add(x.r.owner.toLowerCase()))
+    .slice(0, opts.pool);
+  const ids = fits.map((x) => x.r.id);
+  const { scores, live, errors } = await spamScores(ids, new Map(fits.map((x) => [x.r.id, x.r])), cache, gh, now, 80, opts.memo);
+  return { candidates: fits.map((x) => toCandidate(x.r, x.today, x.spark, scores.get(x.r.id))), spamLive: live, spamErrors: errors };
 }
 
 /** Recap candidates: top gainers between `from` (Saturday 00:00 UK) and `to`. */
