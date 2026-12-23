@@ -220,6 +220,20 @@ describe("captions and titles", () => {
     expect(channelText("youtube", "Hook: nice tool.\n#ai #github").text).toBe(`${want} #shorts`);
   });
 
+  it("gitrepos_insta_008: the links line goes above the hashtags, also when Comment LINK is below them", () => {
+    const hook = "Look up a teammate by voice instead of clicking through the directory. Freefall can enter the search for you, and lets you cancel or continue when a step needs confirmation.";
+    const tags = "#opensource #github #ai #free #developer";
+    const want = `${hook}\n\nAll links: gitrepos.dpdns.org/latest\n\n${tags}`;
+    // As reported, and as it is in the reels log.
+    for (const c of [`${hook}\n\n${tags}`, `${hook}\n\n${tags}\n\nComment LINK for the link.`]) {
+      expect(withLinksLine(c, "LINK")).toBe(want);
+      expect(channelText("tiktok", c, { keyword: "LINK" }).text).toBe(want);
+      expect(channelText("youtube", c, { keyword: "LINK" }).text).toBe(`${want} #shorts`);
+    }
+    expect(withLinksLine("Hook.\n\n#ai #github\n\nComment LINK for it.\n\nMade by hand")).toBe(`Hook.\n\n${LINKS_LINE}\n\n#ai #github\n\nMade by hand`);
+    expect(withLinksLine("Fixes issue #12\n\nComment LINK for it.\n\n#ai")).toBe(`Fixes issue #12\n\n${LINKS_LINE}\n\n#ai`);
+  });
+
   it("YouTube: #shorts, no angle brackets, title of whole words up to 100", () => {
     const first = "The diagram nobody drew: Floorplan <maps> your codebase and draws an interactive picture of every part of it in plain English";
     const t = channelText("youtube", `${first}\n\nComment LINK for the repo.\n\n#opensource #github`);

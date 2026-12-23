@@ -23,6 +23,9 @@ export function wholeWords(s: string, max: number): string {
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const isTagLine = (l: string) => /^#\S+(\s+#\S+)*$/.test(l.trim());
 
+/** Whether a line of hashtags, or hashtags at the end of a line, are in the text. */
+const hasTags = (text: string) => text.split("\n").some((l) => /(^|\s)#\S+$/.test(l.trim()) && !/#\d+$/.test(l.trim()));
+
 /** Adds the links line as its own paragraph above the first hashtags, or at the end without any. */
 function addLinksLine(text: string): string {
   const lines = text.split("\n");
@@ -38,20 +41,20 @@ function addLinksLine(text: string): string {
 
 /**
  * The caption with its "Comment LINK ..." sentence (or the reel's own keyword) replaced by the links
- * line, or the links line added above the hashtags (wherever they start) when there is none. Throws if a prompt to comment
- * for the link is still there.
+ * line. When there is none, or it stands below the hashtags, the links line goes above the hashtags
+ * (wherever they start). Throws if a prompt to comment for the link is still there.
  */
 export function withLinksLine(caption: string, keyword: string | null = null): string {
   const text = normText(caption);
   const words = [...new Set(["LINK", (keyword ?? "").trim()].filter(Boolean))].map(esc).join("|");
   const ask = new RegExp(`(?<=^|[.!?]\\s+)[^.!?\\n]*\\bcomment\\s+(?:the\\s+word\\s+)?["'“”‘’]?(?:${words})(?![\\p{L}\\p{N}])[^.!?\\n]*[.!?]?`, "gimu");
   let used = false;
-  let out = text.replace(ask, () => {
-    if (used) return "";
+  let out = text.replace(ask, (_, at: number) => {
+    if (used || hasTags(text.slice(0, at))) return "";
     used = true;
     return LINKS_LINE;
   });
-  if (!used) out = addLinksLine(out);
+  if (!used) out = addLinksLine(normText(out.replace(/\n{3,}/g, "\n\n")));
   if (new RegExp(`\\b[Cc]omment\\b[^\\n]*(?<![\\p{L}\\p{N}])(?:${words})(?![\\p{L}\\p{N}])`, "u").test(out)) {
     throw new Error("the caption still asks people to comment for the link");
   }
