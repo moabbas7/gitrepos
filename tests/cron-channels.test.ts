@@ -8,6 +8,7 @@ vi.mock("../config/channels.json", () => ({
   default: { tiktok: { mode: "live", handle: "gitrepos.si", id: null, maxImages: 35 }, youtube: { mode: "live", handle: "gitrepos_si", id: null, categoryId: "28", maxPer24h: 2 } },
 }));
 vi.mock("../config/learning.json", () => ({ default: { learning: "on" } }));
+vi.mock("../config/competitors.json", () => ({ default: { competitors: "on", accounts: ["a.demo", "b.demo"], posts: 12, site: "https://demo.test/" } }));
 import worker, { tick, type Env } from "../cron/src/index";
 
 const IG = "6b1ebae4ce80d47a499e1423";
@@ -124,5 +125,39 @@ describe("learning", () => {
     expect(h.learning).toMatchObject({ switch: "on", day: "2026-12-26", status: "partial", briefSheet: "written (1 rows)" });
     expect(h.alerts).toContain("learning 2026-12-26: tiktok metrics missing");
     expect(text).not.toContain("PRIVATE");
+  });
+});
+
+describe("competitors", () => {
+  const health = async (e: Env, at: string) => {
+    vi.useFakeTimers({ now: new Date(at), toFake: ["Date"] });
+    network(new Date(at));
+    const text = await (await worker.fetch(new Request("https://w/health"), e)).text();
+    return { text, h: JSON.parse(text) as { alerts: string[]; competitors: Record<string, unknown> } };
+  };
+  const mine = (alerts: string[]) => alerts.filter((a) => a.startsWith("competitors"));
+
+  it("shows last read, method, posts and blocked per source, and alerts when a day was skipped", async () => {
+    const { db, env: e } = env();
+    let r = await health(e, "2026-12-26T09:00:00Z");
+    expect(r.h.competitors).toEqual({ switch: "on", "instagram:a.demo": { lastRead: "not read yet" }, "instagram:b.demo": { lastRead: "not read yet" }, "site:demo.test": { lastRead: "not read yet" } });
+    expect(mine(r.h.alerts)).toEqual([]);
+
+    const read = (day: string, source: string, status: string, method: string | null, posts: number, reason: string | null) => db.run("INSERT INTO competitor_reads VALUES (?, ?, ?, ?, ?, 777123, ?, ?)", [day, source, status, method, posts, reason, `${day}T02:06:00.000Z`]);
+    await read("2026-12-25", "instagram:b.demo", "ok", "instaloader", 12, null);
+    await read("2026-12-26", "instagram:a.demo", "ok", "instaloader", 12, null);
+    await read("2026-12-26", "instagram:b.demo", "failed", "camoufox", 0, "login_wall");
+    await read("2026-12-26", "site:demo.test", "started", null, 0, null);
+    await db.run("INSERT INTO competitor_analysis VALUES ('2026-12-26', 'PRIVATE', 'PRIVATE', '')");
+    r = await health(e, "2026-12-26T09:00:00Z");
+    expect(r.h.competitors).toMatchObject({
+      "instagram:a.demo": { lastRead: "2026-12-26T02:06:00.000Z", method: "instaloader", posts: 12, blocked: false },
+      "instagram:b.demo": { lastRead: "2026-12-25T02:06:00.000Z", status: "failed", method: "camoufox", blocked: true, reason: "login_wall" },
+    });
+    expect(mine(r.h.alerts)).toEqual(["competitors 2026-12-26: instagram:b.demo not read, blocked (login_wall)", "competitors 2026-12-26: site:demo.test not read (the step stopped)"]);
+    expect(r.text).not.toMatch(/PRIVATE|777123/);
+
+    expect(mine((await health(e, "2026-12-27T04:00:00Z")).h.alerts)).toHaveLength(2); // the night isn't over
+    expect(mine((await health(e, "2026-12-27T05:10:00Z")).h.alerts)[0]).toBe("competitors 2026-12-27: instagram:a.demo was not tried (did learn.yml run?)");
   });
 });

@@ -1,0 +1,7 @@
+{
+  "$comment": "Competitors part of the learning run (jobs/competitors.ts, lib/competitors). competitors: on | off. accounts: public Instagram handles without @, read logged out once a day. posts: latest posts read per account (1-12).",
+  "competitors": "on",
+  "accounts": ["aiwithbibek", "gittrend.io"],
+  "posts": 12,
+  "site": "https://gittrend.io/"
+}

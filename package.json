@@ -31,6 +31,7 @@
     "job:extras": "tsx jobs/extras.ts",
     "job:channels": "tsx jobs/channels.ts",
     "job:learn": "tsx jobs/learn.ts",
+    "job:competitors": "tsx jobs/competitors.ts",
     "social:skip": "tsx jobs/social.ts skip",
     "social:sample": "tsx scripts/social-sample.ts",
     "hide": "tsx scripts/moderate.ts hide",

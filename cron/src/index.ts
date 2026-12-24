@@ -18,7 +18,7 @@
  *    Worker keeps dispatching reels.yml while a live channel still needs today's reel, and shows and
  *    alerts on them per channel.
  *  - Learning: dispatches learn.yml once a day from 02:00 UK (retried hourly until 05:00 while there is
- *    no report), and shows its last report (D1 learn_reports).
+ *    no report), and shows its last report (D1 learn_reports) and competitor readings (competitor_reads).
  *  - Alerts: carousels, reels, launch posts and Stories not confirmed sent an hour after their slot, and Buffer schema
  *    changes (checked hourly, no key needed). Each new alert gets one dispatch_log `error` row.
  *  - GET /health: `alerts` first, then token status, site data age, carousel slots, reels, launches, story,
@@ -26,6 +26,7 @@
  * Secret: GITHUB_DISPATCH_TOKEN (fine-grained PAT: moabbas7/gitrepos only, Actions read+write).
  */
 import channelsConfig from "../../config/channels.json";
+import competitorsConfig from "../../config/competitors.json";
 import launchesConfig from "../../config/launches.json";
 import learningConfig from "../../config/learning.json";
 import reelsConfig from "../../config/reels.json";
@@ -35,6 +36,8 @@ import {
   bufferSchemaProblems,
   CHANNEL_NAMES,
   channelAlerts,
+  competitorAlerts,
+  competitorsHealth,
   EXTRAS,
   extrasAlerts,
   extrasDecision,
@@ -58,6 +61,7 @@ import {
   type Alert,
   type ChannelPostRow,
   type ChannelSource,
+  type CompetitorReadRow,
   type ExtrasPostRow,
   type LaunchCheckRow,
   type LearnReportRow,
@@ -310,6 +314,23 @@ async function learningHealth(env: Env) {
   }
 }
 
+/** What the competitors steps read; the site by its host. Empty when switched off. */
+const COMPETITORS = competitorsConfig.competitors === "on" ? [...competitorsConfig.accounts.map((a) => `instagram:${a}`), `site:${new URL(competitorsConfig.site).host}`] : [];
+
+async function competitorRows(env: Env, now: Date): Promise<CompetitorReadRow[]> {
+  const from = new Date(now.getTime() - 30 * 86_400_000).toISOString().slice(0, 10);
+  return (await env.DB.prepare("SELECT day, source, status, method, posts, reason, updated_at FROM competitor_reads WHERE day >= ? ORDER BY day DESC").bind(from).all<CompetitorReadRow>()).results;
+}
+
+async function competitorsSection(env: Env, now: Date) {
+  if (!COMPETITORS.length) return { switch: "off" };
+  try {
+    return { switch: "on", ...competitorsHealth(await competitorRows(env, now), COMPETITORS) };
+  } catch (e) {
+    return { switch: "on", error: `unavailable: ${String(e).slice(0, 160)}` };
+  }
+}
+
 /** Launch and Story sections of /health. */
 async function extrasHealth(env: Env, now: Date) {
   const show = (r: ExtrasPostRow) => ({ id: r.id, at: r.slot_at, status: r.status, note: r.note?.slice(0, 200) ?? null, link: r.link });
@@ -360,13 +381,18 @@ async function postAlerts(env: Env, now: Date) {
   } catch (e) {
     alerts.push({ kind: "learning", message: `learn_reports unreadable: ${String(e).slice(0, 160)}`, since: null });
   }
+  try {
+    if (COMPETITORS.length) alerts.push(...competitorAlerts(now, await competitorRows(env, now), COMPETITORS));
+  } catch (e) {
+    alerts.push({ kind: "competitors", message: `competitor_reads unreadable: ${String(e).slice(0, 160)}`, since: null });
+  }
   return { social, alerts };
 }
 
 /** One dispatch_log row per alert as it becomes due, and an hourly Buffer schema check. */
 async function alertTick(env: Env, now: Date, firstTickOfHour: boolean) {
   const { alerts } = await postAlerts(env, now);
-  for (const a of newAlerts(now, alerts)) await logRow(env, now, a.kind === "social" ? "social.yml" : a.kind === "extras" ? EXTRAS.workflow : a.kind === "channels" ? "channels" : a.kind === "learning" ? LEARN.workflow : REELS.workflow, "error", `ALERT ${a.message}`);
+  for (const a of newAlerts(now, alerts)) await logRow(env, now, a.kind === "social" ? "social.yml" : a.kind === "extras" ? EXTRAS.workflow : a.kind === "channels" ? "channels" : a.kind === "learning" || a.kind === "competitors" ? LEARN.workflow : REELS.workflow, "error", `ALERT ${a.message}`);
   if (firstTickOfHour) {
     const b = await bufferSchema();
     if (b.problems.length) await logRow(env, now, "buffer", "error", `ALERT Buffer API changed: ${b.problems.join("; ")}`);
@@ -469,7 +495,7 @@ async function health(env: Env): Promise<Response> {
     const r = await gh(env, "/actions/workflows?per_page=1");
     token = r.ok ? "ok" : r.status === 401 ? "invalid" : `HTTP ${r.status}`;
   }
-  const [status, reels, extras, channels, learning, posts, buffer] = await Promise.all([siteStatus(env, now), reelsHealth(env, now), extrasHealth(env, now), channelsHealth(env, now), learningHealth(env), postAlerts(env, now), bufferSchema()]);
+  const [status, reels, extras, channels, learning, competitors, posts, buffer] = await Promise.all([siteStatus(env, now), reelsHealth(env, now), extrasHealth(env, now), channelsHealth(env, now), learningHealth(env), competitorsSection(env, now), postAlerts(env, now), bufferSchema()]);
   const alerts = [
     ...posts.alerts.map((a) => a.message),
     ...buffer.problems.map((p) => `Buffer API changed: ${p}`),
@@ -504,6 +530,7 @@ async function health(env: Env): Promise<Response> {
     story: extras.story,
     channels,
     learning,
+    competitors,
     buffer: { schema: buffer.error ?? (buffer.problems.length ? "changed" : "ok") },
     recent: logError ?? log,
   };

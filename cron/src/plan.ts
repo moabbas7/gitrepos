@@ -228,7 +228,7 @@ export const ALERT_AFTER_MS = 60 * MIN;
 const ALERT_WINDOW_MS = 48 * HOUR;
 
 export interface Alert {
-  kind: "social" | "reels" | "buffer" | "extras" | "channels" | "learning";
+  kind: "social" | "reels" | "buffer" | "extras" | "channels" | "learning" | "competitors";
   message: string;
   /** When the problem became an alert (ms): tick() logs it to dispatch_log on the first tick after. */
   since: number | null;
@@ -707,4 +707,53 @@ export async function readSiteStatus(fetchImpl: typeof fetch, siteUrl: string, n
   const t = Date.parse(parsed.rankedAt);
   if (!Number.isFinite(t)) return fail(`bad rankedAt: ${parsed.rankedAt}`);
   return { rankedAt: parsed.rankedAt, ageMs: now.getTime() - t, error: null };
+}
+
+// ---------------------------------------------------------------------------
+// Competitors (steps of learn.yml, D1 competitor_reads)
+// ---------------------------------------------------------------------------
+
+/** One source on one UK day. `reason` is a fixed code from the reader, never page text. */
+export interface CompetitorReadRow {
+  day: string;
+  source: string;
+  status: string;
+  method: string | null;
+  posts: number;
+  reason: string | null;
+  updated_at: string;
+}
+
+/** Instagram refused us, as opposed to a page that changed or a network error. */
+const isBlocked = (r: CompetitorReadRow) => ["login_wall", "http_401", "http_403", "http_429", "robots"].includes(r.reason ?? "");
+/** A reading that never finished is a failed one. */
+const unread = (now: Date, r: CompetitorReadRow) => r.status === "failed" || (r.status === "started" && now.getTime() - Date.parse(r.updated_at) > HOUR);
+
+/** Per source: when it was last read and how the last try went. Rows newest day first. */
+export function competitorsHealth(rows: readonly CompetitorReadRow[], sources: readonly string[]) {
+  return Object.fromEntries(
+    sources.map((s) => {
+      const mine = rows.filter((r) => r.source === s);
+      const [last] = mine;
+      if (!last) return [s, { lastRead: "not read yet" }];
+      const read = mine.find((r) => r.status === "ok" || r.status === "partial");
+      return [s, { lastRead: read?.updated_at ?? "never", lastTry: last.updated_at, status: last.status, method: last.method, posts: last.posts, blocked: isBlocked(last), reason: last.reason }];
+    }),
+  );
+}
+
+/** Sources not read on the last night that is over; nothing before the first run ever. */
+export function competitorAlerts(now: Date, rows: readonly CompetitorReadRow[], sources: readonly string[]): Alert[] {
+  if (!rows.length) return [];
+  const { date, minutes } = ukClock(now);
+  const over = minutes >= hmMinutes(LEARN.until);
+  const due = over ? date : ukClock(new Date(now.getTime() - DAY)).date;
+  const [y, m, d] = due.split("-").map(Number);
+  const end = ukWallToUtc(y, m, d, hmMinutes(LEARN.until) / 60, 0).getTime();
+  return sources.flatMap((s): Alert[] => {
+    const last = rows.find((r) => r.source === s);
+    if (!last || last.day < due) return [{ kind: "competitors", message: `competitors ${due}: ${s} was not tried (did learn.yml run?)`, since: end }];
+    if (!unread(now, last)) return [];
+    return [{ kind: "competitors", message: `competitors ${last.day}: ${s} not read${isBlocked(last) ? ", blocked" : ""} (${last.reason ?? "the step stopped"})`, since: Date.parse(last.updated_at) + (last.status === "started" ? HOUR : 0) }];
+  });
 }

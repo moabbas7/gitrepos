@@ -26,7 +26,7 @@ const topic = (id: string) => themeById(id)?.label ?? id;
 const hook = (s: string) => (isHookStyle(s) ? HOOK_STYLE_LABEL[s] : s);
 const stat = (g: GroupStat, name: string) => `${name} (${times(g.average / 100)} typical, ${g.samples} posts)`;
 
-export function buildBrief(o: { day: string; now: Date; posts: readonly LearnPost[]; ideas: readonly TopicIdea[] }): BriefRow {
+export function buildBrief(o: { day: string; now: Date; posts: readonly LearnPost[]; ideas: readonly TopicIdea[]; competitors?: string | null }): BriefRow {
   const { posts, now } = o;
   const week = posts.filter((p) => p.type === "reel" && Date.parse(p.sentAt) >= now.getTime() - 7 * DAY);
   const lines: string[] = [];
@@ -67,6 +67,7 @@ export function buildBrief(o: { day: string; now: Date; posts: readonly LearnPos
   lines.push("", "REEL TOPICS FOR TODAY");
   if (!o.ideas.length) lines.push("No safe topic found in today's trending data.");
   o.ideas.forEach((t, i) => lines.push(`${i + 1}. ${t.repo}: ${t.what}. Topic: ${topic(t.theme)}. +${t.gained7d.toLocaleString("en-GB")} stars this week. https://github.com/${t.repo}`));
+  if (o.competitors) lines.push("", o.competitors);
   return { date_uk: o.day, platform: covered.map((p) => PLATFORM_LABEL[p]).join(", ") || "none yet", brief: lines.join("\n") };
 }
 

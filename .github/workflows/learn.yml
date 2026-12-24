@@ -2,7 +2,9 @@ name: learn (auto-learn loop)
 
 # Daily at about 02:00 UK: reads post metrics from Buffer (Instagram, TikTok, YouTube), scores every
 # post, adjusts the daily theme and hook weights in D1, and writes the `insights` and `brief` sheets
-# of the reels Excel log. Dispatched by the gitrepos-cron Worker; no GitHub cron. Posts nothing.
+# of the reels Excel log. Before that, the competitors steps read two public Instagram accounts,
+# logged out, for the brief (README, "Competitors"); they may fail without touching the rest.
+# Dispatched by the gitrepos-cron Worker; no GitHub cron. Posts nothing.
 # Rules: lib/learning/run.ts. Switch: config/learning.json.
 #
 # Manual test: Actions -> learn -> Run workflow. dry_run ticked: reads everything and reports, writes
@@ -25,7 +27,7 @@ concurrency:
 jobs:
   learn:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 50
     env:
       GITHUB_TOKEN: ${{ secrets.GH_PAT || github.token }}
       GDRIVE_SA_KEY: ${{ secrets.GDRIVE_SA_KEY }}
@@ -56,5 +58,53 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - name: Pre-flight checks (secrets, D1, migrations)
         run: npx tsx scripts/preflight.ts
+
+      # Competitors: public pages only, never a login. The readers run in containers that get the
+      # script, the account names and an output folder, but none of the secrets above. Their output
+      # (captions) stays on the runner and goes to D1; never upload it, artifacts are public.
+      - name: "Competitors: what to read today"
+        id: due
+        continue-on-error: true
+        timeout-minutes: 3
+        run: |
+          mkdir -p "$RUNNER_TEMP/competitors"
+          npx tsx jobs/competitors.ts due
+      - name: "Competitors: read with Instaloader"
+        if: steps.due.outputs.accounts != ''
+        continue-on-error: true
+        timeout-minutes: 15
+        env:
+          ACCOUNTS: ${{ steps.due.outputs.accounts }}
+          POSTS: ${{ steps.due.outputs.posts }}
+        run: |
+          docker run --rm -v "$PWD/jobs/competitors:/app:ro" -v "$RUNNER_TEMP/competitors:/out" \
+            python:3.13-slim@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f \
+            sh -c 'pip install -q --root-user-action=ignore --require-hashes -r /app/requirements-instaloader.txt && python /app/read.py instaloader /out/posts.json "$@"' read "$POSTS" $ACCOUNTS
+      # Only for the accounts Instaloader got nothing from. No image is pulled when it got them all.
+      - name: "Competitors: read the rest with Camoufox"
+        if: steps.due.outputs.accounts != ''
+        continue-on-error: true
+        timeout-minutes: 15
+        env:
+          ACCOUNTS: ${{ steps.due.outputs.accounts }}
+          POSTS: ${{ steps.due.outputs.posts }}
+        run: |
+          OUT="$RUNNER_TEMP/competitors/posts.json"
+          if [ -f "$OUT" ] && jq -e '[$ARGS.positional[] as $a | .[$a].posts // [] | length > 0] | all' "$OUT" --args $ACCOUNTS > /dev/null; then
+            echo "not needed"
+            exit 0
+          fi
+          docker run --rm --ipc=host -v "$PWD/jobs/competitors:/app:ro" -v "$RUNNER_TEMP/competitors:/out" \
+            mcr.microsoft.com/playwright/python:v1.62.0-noble@sha256:aa81288e738725378becba5b3e06cb0f3a7f012a610e87e8d767a090ea3f740d \
+            sh -c 'pip install -q --root-user-action=ignore --break-system-packages --ignore-installed --require-hashes -r /app/requirements-camoufox.txt && python -m camoufox fetch > /dev/null && python /app/read.py camoufox /out/posts.json "$@"' read "$POSTS" $ACCOUNTS
+      - name: "Competitors: store and compare"
+        if: steps.due.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 6
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-3.5-flash-lite' }}
+        run: npx tsx jobs/competitors.ts run "$RUNNER_TEMP/competitors/posts.json"
+
       - name: Learn from the posts
         run: npm run job:learn

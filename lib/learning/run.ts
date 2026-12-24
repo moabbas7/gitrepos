@@ -40,6 +40,8 @@ export interface LearnDeps {
   visits: ((now: Date) => Promise<Map<number, number>>) | null;
   /** 3-5 safe reel topics, looking in these themes in this order. */
   ideas: (themes: string[]) => Promise<TopicIdea[]>;
+  /** The Competitors text of the day (written by jobs/competitors.ts), or null. */
+  competitors?: (day: string) => Promise<string | null>;
 }
 
 export interface ThemeScore {
@@ -146,7 +148,9 @@ export async function runLearning(d: LearnDeps): Promise<LearnResult> {
   // 6-7. The two sheets of the Excel log.
   const insights: InsightRow[] = insightRows(posts, now);
   const ideas = (await attempt("reel topics", () => d.ideas(ideaThemes(posts, now, THEMES.map((t) => t.id).filter((t) => t !== TRENDING))))) ?? [];
-  const brief: BriefRow = buildBrief({ day, now, posts, ideas });
+  // Its own step with its own /health section: a failure there is never a problem of this run.
+  const competitors = (await d.competitors?.(day).catch(() => null)) ?? null;
+  const brief: BriefRow = buildBrief({ day, now, posts, ideas, competitors });
   await attempt("Excel log", async () => {
     if (!d.log) throw new Error("GDRIVE_SA_KEY, GDRIVE_REELS_FOLDER_ID and GDRIVE_REELS_LOG_FILE_ID must be set");
     const say = (s: SheetResult, done: string) => (s.status === "written" ? `${done} (${s.rows} rows)` : s.status);

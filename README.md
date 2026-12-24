@@ -60,7 +60,7 @@ Everything runs on free tiers that don't need a credit card: **Cloudflare Worker
 | `summaries` | daily, after prune | Gemini summaries for the top 40 repos and template summaries for the rest. Never fails | ≤1k |
 | `social` | 3 h and 1.5 h before each carousel post (Worker, UK time) | Generate the next Instagram carousel, schedule it in Buffer, re-check queued posts (see "Instagram carousels") | ~10 |
 | `extras` | hourly 08:00–20:00 UK, and 30 min after a live launch post or Story (Worker) | Prepare the 12:00 promo Story, check for big AI launches, read live posts back from Buffer (see "Launch posts and promo Story") | ~10 |
-| `learn` | daily 02:00 UK (Worker) | Read post metrics from Buffer, score the posts, adjust the daily theme and hook weights, write the `insights` and `brief` sheets (see "Auto-learn loop") | ~300 |
+| `learn` | daily 02:00 UK (Worker) | Read post metrics from Buffer, score the posts, adjust the daily theme and hook weights, write the `insights` and `brief` sheets (see "Auto-learn loop"); before that, read the competitors (see "Competitors") | ~360 |
 | `channels` | by hand only | Draft test for TikTok and YouTube (see "TikTok and YouTube") | ~2 |
 | `digests` | daily, after summaries | Weekly digest for the last full ISO week, monthly for the last full month, if missing and fully covered by tracking. Gemini intro, template fallback | ≤2 |
 
@@ -369,6 +369,21 @@ Workflow `learn.yml`, job `jobs/learn.ts`, code `lib/learning/`. Daily at about 
 - **`/latest` visits (optional):** add the secret `CF_ANALYTICS_TOKEN`, a Cloudflare API token with only **Account → Account Analytics → Read**. Visits after each post are stored in the report, not scored.
 - **Test by hand:** **Actions → learn → Run workflow**, `dry_run` ticked: reads everything, writes nothing. Unticked is a real run; more than one a day is fine.
 
+### Competitors
+
+Steps of `learn.yml` before the learning step, code `lib/competitors/`, job `jobs/competitors.ts`. Accounts and switch: `config/competitors.json`. They may fail or time out without touching the learning run.
+
+1. **Read:** the latest 12 public posts per account, once a day, **always logged out**. `jobs/competitors/read.py` uses Instaloader; accounts it got nothing from are tried with Camoufox (a Firefox made to look like an ordinary visitor's). One try per page, 4–8 seconds between pages, and the first refusal ends the pass. Never add a login, session or cookie: a block is meant to cost a day, not an account.
+2. **Isolation:** both readers run in containers that get no secrets. Images are pinned by digest and packages by hash (`jobs/competitors/requirements-*.txt`). `camoufox` stays at 0.5.9: later versions only install a renamed package.
+3. **Numbers:** a reel's views (its plays on the public Reels tab) against the account's own median and its followers; carousels and photos have no public views, so likes + comments. Posts under a day old and kinds with under 5 posts aren't compared.
+4. **Trending page:** gittrend.io's repos, if its `robots.txt` allows it.
+5. **Explain:** Gemini says why and suggests hooks, topics and gaps. A line that repeats 6 words of a caption, has a link or handle, or uses a number or repo that isn't in the data is dropped. Without Gemini the numbers stay.
+6. **Brief:** the text goes at the end of the day's `brief` row, or "Not read today."
+
+- **Stored** in D1 for 90 days (`competitor_*`). Captions are only there: never in the logs, on `/health` or in an artifact (artifacts of a public repo are public).
+- **`/health`** has a `competitors` section: last read, method, posts read, blocked or not. An account that couldn't be read is also in `alerts`.
+- **Once a day** also holds for runs by hand: a second run the same day reads nothing again. A dry run does read, but stores nothing, so a real run afterwards reads once more.
+
 ### Buffer setup (one time)
 
 1. **Connect @gitrepos.si in Buffer.** It must be an Instagram **Business or Creator** account, so Buffer publishes automatically. Personal profiles only get reminders.
@@ -464,7 +479,7 @@ In the repo, go to **Settings → Secrets and variables → Actions**.
 | `CLOUDFLARE_API_TOKEN` | token from step 2.4 |
 | `D1_DATABASE_ID` | from `wrangler d1 create` |
 | `GH_PAT` | optional, from step 3. The name can't start with `GITHUB_` |
-| `GEMINI_API_KEY` | optional, from step 4 (summaries, digest intros, carousel copy) |
+| `GEMINI_API_KEY` | optional, from step 4 (summaries, digest intros, carousel copy, competitor notes) |
 | `BUFFER_API_KEY` | for Instagram carousels (see "Buffer setup") |
 | `CF_ANALYTICS_TOKEN` | optional, `/latest` visits in the learning report (see "Auto-learn loop") |
 
@@ -555,6 +570,7 @@ The tests cover:
 - the Gemini fallback paths
 - the domain: redirect Worker (path, query, 301), one canonical host across `lib/site.ts`, both wrangler configs and the cron Worker, and the preflight zone-permission probe
 - the auto-learn loop: scoring, age and median normalisation, missing metrics, the 3-post minimum, the caps, the 70/30 pick, the switch, the insight and brief text, and the Excel sheets (nothing else in the workbook changes, retries, backups)
+- competitors: the reader on saved pages with invented posts (never live Instagram), no login code, once a day, `robots.txt`, the medians, what Gemini may add, 90 days, dry run, and that a failure leaves the learning run unchanged
 - the schedule: slots, catch-up, no double dispatch, the data-branch queue rule, priority, stale re-dispatch, and the backup-cron gate
 - the schema and seed, loaded into the real migrations on `node:sqlite`
 - page selection and stable pages (priority, pins, budget, retirement, prune protection, first publication)

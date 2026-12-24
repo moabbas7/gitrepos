@@ -14,6 +14,7 @@
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CHANNELS } from "@/lib/channels/config";
+import { briefPart } from "@/lib/competitors/part";
 import { learningConfig } from "@/lib/learning/config";
 import { DRIVE_WRITE_SCOPE, driveLogFile } from "@/lib/learning/log-write";
 import { reportLines, runLearning, type LearnDeps } from "@/lib/learning/run";
@@ -54,6 +55,7 @@ function deps(db: LearnDeps["db"], dryRun: boolean): LearnDeps {
     log: env.GDRIVE_SA_KEY && folderId && fileId ? driveLogFile({ folderId, fileId, token: () => (token ??= driveToken(parseServiceAccountKey(env.GDRIVE_SA_KEY), { scope: DRIVE_WRITE_SCOPE })) }) : null,
     visits: analytics && config.cfAccountId ? (at) => latestVisits({ account: config.cfAccountId, token: analytics, host: new URL(SITE_URL).host, now: at }) : null,
     ideas: (themes) => reelIdeas(db, new GitHub(), now(), themes),
+    competitors: (day) => briefPart(db, day),
   };
 }
 
