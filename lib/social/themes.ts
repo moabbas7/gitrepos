@@ -155,11 +155,13 @@ export function themeFit(theme: Theme, r: ThemeRepo, now: Date): 0 | 1 | 2 {
 }
 
 /** The theme's template hook for a post id: steps through the list each time the theme comes round. */
-export function themeHook(theme: Theme, seed: string): string {
+export const themeHook = (theme: Theme, seed: string): string => theme.hooks[themeRound(seed) % theme.hooks.length];
+
+/** Which round of the rotation a post id falls in (about THEMES.length days each). */
+export function themeRound(seed: string): number {
   const m = /(\d{4}-\d{2}-\d{2})/.exec(seed);
   const day = m ? Math.floor(Date.parse(`${m[1]}T00:00:00Z`) / 86_400_000) : 0;
-  // The rotation is about THEMES.length days long, so count rounds, not days.
-  return theme.hooks[Math.floor(day / THEMES.length) % theme.hooks.length];
+  return Math.floor(day / THEMES.length);
 }
 
 export const themeSub = (theme: Theme) =>

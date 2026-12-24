@@ -17,6 +17,8 @@
  *  - TikTok and YouTube (config/channels.json, D1 channel_posts) are posted by the same workflows; the
  *    Worker keeps dispatching reels.yml while a live channel still needs today's reel, and shows and
  *    alerts on them per channel.
+ *  - Learning: dispatches learn.yml once a day from 02:00 UK (retried hourly until 05:00 while there is
+ *    no report), and shows its last report (D1 learn_reports).
  *  - Alerts: carousels, reels, launch posts and Stories not confirmed sent an hour after their slot, and Buffer schema
  *    changes (checked hourly, no key needed). Each new alert gets one dispatch_log `error` row.
  *  - GET /health: `alerts` first, then token status, site data age, carousel slots, reels, launches, story,
@@ -25,6 +27,7 @@
  */
 import channelsConfig from "../../config/channels.json";
 import launchesConfig from "../../config/launches.json";
+import learningConfig from "../../config/learning.json";
 import reelsConfig from "../../config/reels.json";
 import storyConfig from "../../config/story.json";
 import {
@@ -35,6 +38,10 @@ import {
   EXTRAS,
   extrasAlerts,
   extrasDecision,
+  LEARN,
+  learnAlerts,
+  learnDecision,
+  learnHealth,
   newAlerts,
   plan,
   postNowCheckTimes,
@@ -53,6 +60,7 @@ import {
   type ChannelSource,
   type ExtrasPostRow,
   type LaunchCheckRow,
+  type LearnReportRow,
   type ReelRow,
   type RunInfo,
   type SiteStatusResult,
@@ -141,6 +149,7 @@ export async function tick(env: Env, now: Date): Promise<void> {
   }
   await reelsTick(env, now, runs);
   await extrasTick(env, now, runs);
+  await learnTick(env, now, runs);
   await alertTick(env, now, firstTickOfHour);
 }
 
@@ -276,6 +285,31 @@ async function extrasTick(env: Env, now: Date, runs: readonly RunInfo[]) {
   if (d.dispatch) await dispatch(env, now, EXTRAS.workflow, d.reason);
 }
 
+/** The newest learning report, and whether the Worker ever started a run. */
+async function learnState(env: Env): Promise<{ last: LearnReportRow | null; started: boolean }> {
+  const last = await env.DB.prepare("SELECT day, status, public, updated_at FROM learn_reports ORDER BY day DESC LIMIT 1").first<LearnReportRow>();
+  const started = !!last || !!(await env.DB.prepare("SELECT 1 AS x FROM dispatch_log WHERE workflow = ? AND action = 'dispatched' LIMIT 1").bind(LEARN.workflow).first());
+  return { last, started };
+}
+
+async function learnTick(env: Env, now: Date, runs: readonly RunInfo[]) {
+  try {
+    const d = learnDecision(now, runs, (await learnState(env)).last);
+    console.log(JSON.stringify({ workflow: LEARN.workflow, action: d.dispatch ? "dispatch" : "idle", reason: d.reason }));
+    if (d.dispatch) await dispatch(env, now, LEARN.workflow, d.reason);
+  } catch (e) {
+    console.error(`learning tick: ${String(e)}`);
+  }
+}
+
+async function learningHealth(env: Env) {
+  try {
+    return learnHealth((await learnState(env)).last, learningConfig.learning);
+  } catch (e) {
+    return { switch: learningConfig.learning, error: `unavailable: ${String(e).slice(0, 160)}` };
+  }
+}
+
 /** Launch and Story sections of /health. */
 async function extrasHealth(env: Env, now: Date) {
   const show = (r: ExtrasPostRow) => ({ id: r.id, at: r.slot_at, status: r.status, note: r.note?.slice(0, 200) ?? null, link: r.link });
@@ -320,13 +354,19 @@ async function postAlerts(env: Env, now: Date) {
   } catch (e) {
     if (LIVE_CHANNELS.length) alerts.push({ kind: "channels", message: `channel_posts unreadable: ${String(e).slice(0, 160)}`, since: null });
   }
+  try {
+    const l = await learnState(env);
+    alerts.push(...learnAlerts(now, l.last, l.started));
+  } catch (e) {
+    alerts.push({ kind: "learning", message: `learn_reports unreadable: ${String(e).slice(0, 160)}`, since: null });
+  }
   return { social, alerts };
 }
 
 /** One dispatch_log row per alert as it becomes due, and an hourly Buffer schema check. */
 async function alertTick(env: Env, now: Date, firstTickOfHour: boolean) {
   const { alerts } = await postAlerts(env, now);
-  for (const a of newAlerts(now, alerts)) await logRow(env, now, a.kind === "social" ? "social.yml" : a.kind === "extras" ? EXTRAS.workflow : a.kind === "channels" ? "channels" : REELS.workflow, "error", `ALERT ${a.message}`);
+  for (const a of newAlerts(now, alerts)) await logRow(env, now, a.kind === "social" ? "social.yml" : a.kind === "extras" ? EXTRAS.workflow : a.kind === "channels" ? "channels" : a.kind === "learning" ? LEARN.workflow : REELS.workflow, "error", `ALERT ${a.message}`);
   if (firstTickOfHour) {
     const b = await bufferSchema();
     if (b.problems.length) await logRow(env, now, "buffer", "error", `ALERT Buffer API changed: ${b.problems.join("; ")}`);
@@ -429,7 +469,7 @@ async function health(env: Env): Promise<Response> {
     const r = await gh(env, "/actions/workflows?per_page=1");
     token = r.ok ? "ok" : r.status === 401 ? "invalid" : `HTTP ${r.status}`;
   }
-  const [status, reels, extras, channels, posts, buffer] = await Promise.all([siteStatus(env, now), reelsHealth(env, now), extrasHealth(env, now), channelsHealth(env, now), postAlerts(env, now), bufferSchema()]);
+  const [status, reels, extras, channels, learning, posts, buffer] = await Promise.all([siteStatus(env, now), reelsHealth(env, now), extrasHealth(env, now), channelsHealth(env, now), learningHealth(env), postAlerts(env, now), bufferSchema()]);
   const alerts = [
     ...posts.alerts.map((a) => a.message),
     ...buffer.problems.map((p) => `Buffer API changed: ${p}`),
@@ -450,7 +490,7 @@ async function health(env: Env): Promise<Response> {
     now: now.toISOString(),
     token,
     repo: env.REPO,
-    workflows: [...WORKFLOWS, REELS.workflow, EXTRAS.workflow],
+    workflows: [...WORKFLOWS, REELS.workflow, EXTRAS.workflow, LEARN.workflow],
     lastDispatch,
     site: {
       url: env.SITE_URL,
@@ -463,6 +503,7 @@ async function health(env: Env): Promise<Response> {
     launches: extras.launches,
     story: extras.story,
     channels,
+    learning,
     buffer: { schema: buffer.error ?? (buffer.problems.length ? "changed" : "ok") },
     recent: logError ?? log,
   };

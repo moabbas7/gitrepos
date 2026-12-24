@@ -13,7 +13,7 @@
  * did in `meta`. A failing slot is skipped cleanly: nothing broken is ever pushed.
  *
  * Generation (slots within the next 3 h 15 min that have no post yet):
- *   dailies: the next theme (lib/social/themes.ts), passing over any that can't fill 5 repos →
+ *   dailies: the next theme (lib/social/themes.ts; order: lib/learning/apply.ts), passing over any that can't fill 5 repos →
  *   select repos (lib/social/select.ts) → copy (Gemini, template fallback) → validate caption and
  *   slide copy → render → publish slides on the `social` branch → store as `generated`.
  * Push (generated posts within the window, at least 10 min ahead):
@@ -43,6 +43,8 @@ import { CHANNELS } from "@/lib/channels/config";
 import { channelFinder, removeFromChannels } from "@/lib/channels/push";
 import { modesLine, runCarouselChannels } from "@/lib/channels/run";
 import { ReelBuffer } from "@/lib/reels/buffer-video";
+import { planDaily, type DayPlan } from "@/lib/learning/apply";
+import type { HookStyle } from "@/lib/learning/hooks";
 import { BufferClient, postOutcome, pushToChannels, type Channel } from "@/lib/social/buffer";
 import { allowedTags, buildCaption, pickHashtags, validateCaption, validateSlideCopy } from "@/lib/social/caption";
 import { CONTENT_FILTER, SOCIAL } from "@/lib/social/config";
@@ -139,7 +141,7 @@ export interface Generated {
  * Copy → caption → validation → render for one post. Gemini copy that fails validation falls back
  * to the template; a template that fails too is a bug and throws (the slot then fails cleanly).
  */
-export async function buildPost(slot: Slot, repos: Parameters<typeof generateCopy>[0], now: Date, gemini = true, themeArg: Theme | null = null): Promise<Generated> {
+export async function buildPost(slot: Slot, repos: Parameters<typeof generateCopy>[0], now: Date, gemini = true, themeArg: Theme | null = null, hookStyle: HookStyle | null = null): Promise<Generated> {
   // Trending Today keeps the original copy rules and wording.
   const theme = themeArg && themeArg.id !== TRENDING ? themeArg : null;
   const n = repos.length;
@@ -154,11 +156,11 @@ export async function buildPost(slot: Slot, repos: Parameters<typeof generateCop
     return { caption, errors };
   };
   let copy = gemini
-    ? await generateCopy(repos, slot.kind, { seed: slot.id, now, moneyWords: SOCIAL.moneyWords, theme })
-    : templateCopy(repos, slot.kind, slot.id, now, "gemini disabled", theme);
+    ? await generateCopy(repos, slot.kind, { seed: slot.id, now, moneyWords: SOCIAL.moneyWords, theme, hookStyle })
+    : templateCopy(repos, slot.kind, slot.id, now, "gemini disabled", theme, hookStyle);
   let { caption, errors } = check(copy);
   if (errors.length && copy.source === "ai") {
-    copy = templateCopy(repos, slot.kind, slot.id, now, `ai caption broke the guide: ${errors.slice(0, 2).join("; ")}`, theme);
+    copy = templateCopy(repos, slot.kind, slot.id, now, `ai caption broke the guide: ${errors.slice(0, 2).join("; ")}`, theme, hookStyle);
     ({ caption, errors } = check(copy));
   }
   if (errors.length) throw new Error(`caption/slide copy breaks the content guide: ${errors.join("; ")}`);
@@ -190,18 +192,19 @@ export async function buildPost(slot: Slot, repos: Parameters<typeof generateCop
 
 /**
  * The day's theme and its repos: themes in rotation order after the last one, the first that fills
- * `n` safe repos. `theme` is null when none can (the slot is skipped).
+ * `n` safe repos. `theme` is null when none can (the slot is skipped). `order`: the same themes in the
+ * order learned from past posts (lib/learning/apply.ts).
  */
 export async function pickTheme(
   db: Db,
   data: Data,
   gh: GitHub | null,
   gaining: readonly GainingRow[],
-  o: { last: string | null; exclude: ReadonlySet<number>; n: number; now: Date; memo?: Map<number, number>; passedOver?: { theme: string; safe: number }[] },
+  o: { last: string | null; exclude: ReadonlySet<number>; n: number; now: Date; memo?: Map<number, number>; order?: readonly Theme[]; passedOver?: { theme: string; safe: number }[] },
 ): Promise<{ theme: Theme | null; set: CandidateSet; sel: Selection }> {
   let set: CandidateSet = { candidates: [], spamLive: 0, spamErrors: [] };
   let sel: Selection = { picked: [], skipped: [], short: true };
-  for (const theme of themeOrder(o.last)) {
+  for (const theme of o.order ?? themeOrder(o.last)) {
     for (const pool of theme.id === TRENDING ? POOLS.daily : POOLS.theme) {
       set =
         theme.id === TRENDING
@@ -241,6 +244,7 @@ async function generate(ctx: JobContext, data: Data, now: Date, opts: { dryRun: 
       let set!: CandidateSet;
       let sel!: Selection;
       let theme: Theme | null = null;
+      let plan: DayPlan | null = null;
       const passedOver: { theme: string; safe: number }[] = [];
       if (slot.kind === "weekly") {
         for (const pool of POOLS.weekly) {
@@ -250,10 +254,12 @@ async function generate(ctx: JobContext, data: Data, now: Date, opts: { dryRun: 
         }
       } else {
         gaining ??= await gainingRows(db);
-        ({ theme, set, sel } = await pickTheme(db, data, gh, gaining, { last: await lastTheme(db, slot.at), exclude, n, now, memo, passedOver }));
+        const last = await lastTheme(db, slot.at);
+        plan = await planDaily(db, slot, last, { log: ctx.log });
+        ({ theme, set, sel } = await pickTheme(db, data, gh, gaining, { last, order: plan.order, exclude, n, now, memo, passedOver }));
       }
       const meta = {
-        ...(theme ? { theme: theme.id, passedOver } : {}),
+        ...(theme ? { theme: theme.id, passedOver, pick: plan?.mode, hookStyle: theme.id === TRENDING ? null : (plan?.hookStyle ?? null) } : {}),
         skipped: sel.skipped.slice(0, 40),
         spamLive: set.spamLive,
         spamErrors: set.spamErrors.slice(0, 3),
@@ -266,7 +272,7 @@ async function generate(ctx: JobContext, data: Data, now: Date, opts: { dryRun: 
         actions.push({ slot: slot.id, action: "skipped", reason: msg });
         continue;
       }
-      const g = await buildPost(slot, sel.picked, now, true, theme);
+      const g = await buildPost(slot, sel.picked, now, true, theme, plan?.hookStyle ?? null);
       let slideUrls: string[];
       if (env.publishImages && !opts.dryRun) {
         slideUrls = addPostImages(slot.id, g.pngs, now);

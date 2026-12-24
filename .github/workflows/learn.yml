@@ -1,0 +1,60 @@
+name: learn (auto-learn loop)
+
+# Daily at about 02:00 UK: reads post metrics from Buffer (Instagram, TikTok, YouTube), scores every
+# post, adjusts the daily theme and hook weights in D1, and writes the `insights` and `brief` sheets
+# of the reels Excel log. Dispatched by the gitrepos-cron Worker; no GitHub cron. Posts nothing.
+# Rules: lib/learning/run.ts. Switch: config/learning.json.
+#
+# Manual test: Actions -> learn -> Run workflow. dry_run ticked: reads everything and reports, writes
+# nothing (not to D1, not to Drive). Unticked: a real run; more than one a day is fine.
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Read and report only: write nothing to D1 or Drive"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: learn
+  cancel-in-progress: false
+
+jobs:
+  learn:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GITHUB_TOKEN: ${{ secrets.GH_PAT || github.token }}
+      GDRIVE_SA_KEY: ${{ secrets.GDRIVE_SA_KEY }}
+      GDRIVE_REELS_FOLDER_ID: ${{ vars.GDRIVE_REELS_FOLDER_ID }}
+      GDRIVE_REELS_LOG_FILE_ID: ${{ vars.GDRIVE_REELS_LOG_FILE_ID }}
+      BUFFER_API_KEY: ${{ secrets.BUFFER_API_KEY }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      D1_DATABASE_ID: ${{ secrets.D1_DATABASE_ID }}
+      D1_DAILY_WRITE_BUDGET: ${{ vars.D1_DAILY_WRITE_BUDGET || '80000' }}
+      CF_ANALYTICS_TOKEN: ${{ secrets.CF_ANALYTICS_TOKEN }}
+      LEARN_DRY_RUN: ${{ inputs.dry_run && '1' || '' }}
+    steps:
+      # The repo is public, so its Actions logs are too: never show the Drive IDs.
+      - name: Mask Drive IDs
+        run: |
+          [ -n "$GDRIVE_REELS_FOLDER_ID" ] && echo "::add-mask::$GDRIVE_REELS_FOLDER_ID"
+          [ -n "$GDRIVE_REELS_LOG_FILE_ID" ] && echo "::add-mask::$GDRIVE_REELS_LOG_FILE_ID"
+          true
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Pre-flight checks (secrets, D1, migrations)
+        run: npx tsx scripts/preflight.ts
+      - name: Learn from the posts
+        run: npm run job:learn

@@ -7,7 +7,8 @@ import { compactNumber } from "@/lib/format";
 import { ogSafe, ogSafeText } from "@/lib/og/text";
 import { geminiText, type GeminiOptions } from "@/jobs/lib/summary";
 import { LINE_MAX, MONEY_CLAIM, PARAGRAPH_MAX, POINT_MAX, WEEKLY_HEADLINE, hasEmoji, matchesAnyWord, paragraphMax, validateSlideCopy } from "./caption";
-import { HOOK_WORDS, themeHook, type Theme } from "./themes";
+import { HOOK_STYLE_HINT, styledHook, type HookStyle } from "@/lib/learning/hooks";
+import { HOOK_WORDS, themeHook, themeRound, type Theme } from "./themes";
 import type { PostCopy, PostKind, RepoCopy, SocialRepo } from "./types";
 
 export const GEMINI_TIMEOUT_MS = 25_000;
@@ -175,9 +176,9 @@ export function moneyAngleAllowed(repos: readonly SocialRepo[], moneyWords: read
   return repos.length > 0 && repos.every((r) => matchesAnyWord(r, moneyWords));
 }
 
-/** Template copy: a safe angle (never the money one) or the theme's own hook, chosen by `seed` (the post id). */
-export function templateCopy(repos: readonly SocialRepo[], kind: PostKind, seed: string, now: Date, reason?: string, theme?: Theme | null): PostCopy {
-  const headline = theme ? themeHook(theme, seed) : angleText(rotateAngle(kind, seed), repos.length);
+/** Template copy: a safe angle (never the money one) or the theme's own hook, chosen by `seed` (the post id). `hookStyle`: use the theme's hooks of that style if it has any. */
+export function templateCopy(repos: readonly SocialRepo[], kind: PostKind, seed: string, now: Date, reason?: string, theme?: Theme | null, hookStyle?: HookStyle | null): PostCopy {
+  const headline = theme ? (styledHook(theme.hooks, hookStyle, themeRound(seed)) ?? themeHook(theme, seed)) : angleText(rotateAngle(kind, seed), repos.length);
   const paraMax = paragraphMax(repos.length);
   return {
     hook: plainHeadline(headline),
@@ -192,11 +193,13 @@ export function templateCopy(repos: readonly SocialRepo[], kind: PostKind, seed:
 // Gemini
 // ---------------------------------------------------------------------------
 
-function themeRules(theme: Theme, n: number): string[] {
+function themeRules(theme: Theme, n: number, hookStyle?: HookStyle | null): string[] {
+  const hint = hookStyle ? HOOK_STYLE_HINT[hookStyle] : null;
   return [
     `Theme of this post: ${theme.about}.`,
     `headline: a list-style cover headline of ${HOOK_WORDS.min}-${HOOK_WORDS.max} words (max 60 characters) about that theme, sentence case, no full stop, no colon. If it has a number, it must be ${n}.`,
     `Styles that work: ${theme.hooks.map((h) => `"${h}"`).join(", ")}. Write a fresh one that honestly fits these repos: don't call them plugins, apps, games or courses unless they are.`,
+    ...(hint ? [hint] : []),
     "Never use the words star, stars, starred or starring in the headline or hook. Never name an amount of money.",
     theme.money ? "Earning money is this theme's subject and may be mentioned. No crypto, trading, gambling or MLM." : "Do not promise money, earnings or income.",
     ...(theme.disclaimer ? ["This is about legal security testing and learning only. Never suggest hacking other people's accounts, phones, devices or networks."] : []),
@@ -205,11 +208,11 @@ function themeRules(theme: Theme, n: number): string[] {
   ];
 }
 
-function systemFor(kind: PostKind, n: number, moneyOk: boolean, theme?: Theme | null): string {
+function systemFor(kind: PostKind, n: number, moneyOk: boolean, theme?: Theme | null, hookStyle?: HookStyle | null): string {
   const angles = [...SAFE_ANGLES[kind], ...(moneyOk ? [MONEY_ANGLE] : [])].map((a) => `"${angleText(a, n)}"`).join(", ");
   const fixed = plainHeadline(WEEKLY_HEADLINE);
   const headlineRules = theme
-    ? themeRules(theme, n)
+    ? themeRules(theme, n, hookStyle)
     : kind === "weekly"
       ? [`headline and hook are fixed for this post: set headline to "${WEEKLY_HEADLINE}" and hook to "${fixed}".`]
       : [
@@ -279,13 +282,13 @@ export function fetchWithTimeout(ms: number, base: typeof fetch = fetch): typeof
 export async function generateCopy(
   repos: readonly SocialRepo[],
   kind: PostKind,
-  opts: { seed: string; now: Date; moneyWords: readonly string[]; gemini?: GeminiOptions; theme?: Theme | null },
+  opts: { seed: string; now: Date; moneyWords: readonly string[]; gemini?: GeminiOptions; theme?: Theme | null; hookStyle?: HookStyle | null },
 ): Promise<PostCopy> {
   const { theme } = opts;
-  const fallback = (reason: string) => templateCopy(repos, kind, opts.seed, opts.now, reason, theme);
+  const fallback = (reason: string) => templateCopy(repos, kind, opts.seed, opts.now, reason, theme, opts.hookStyle);
   const moneyOk = moneyAngleAllowed(repos, opts.moneyWords);
   try {
-    const res = await geminiText(systemFor(kind, repos.length, moneyOk, theme), promptFor(repos, kind, opts.now, theme), {
+    const res = await geminiText(systemFor(kind, repos.length, moneyOk, theme, opts.hookStyle), promptFor(repos, kind, opts.now, theme), {
       ...opts.gemini,
       fetchImpl: fetchWithTimeout(GEMINI_TIMEOUT_MS, opts.gemini?.fetchImpl),
     });

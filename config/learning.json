@@ -1,0 +1,4 @@
+{
+  "$comment": "Auto-learn loop (jobs/learn.ts, lib/learning). learning: on (learned weights steer the daily theme and hook style) | off (plain rotation, weights frozen; metrics, insights and the brief carry on). Only Mir changes it.",
+  "learning": "on"
+}

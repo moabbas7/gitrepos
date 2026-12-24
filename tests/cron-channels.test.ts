@@ -7,6 +7,7 @@ import { insertRow } from "@/lib/reels/journal";
 vi.mock("../config/channels.json", () => ({
   default: { tiktok: { mode: "live", handle: "gitrepos.si", id: null, maxImages: 35 }, youtube: { mode: "live", handle: "gitrepos_si", id: null, categoryId: "28", maxPer24h: 2 } },
 }));
+vi.mock("../config/learning.json", () => ({ default: { learning: "on" } }));
 import worker, { tick, type Env } from "../cron/src/index";
 
 const IG = "6b1ebae4ce80d47a499e1423";
@@ -102,5 +103,26 @@ describe("/health", () => {
     });
     expect(h.alerts).toContain("youtube gitrepos_insta_012: NEEDS_REVIEW: only a reminder");
     expect(h.alerts.join()).not.toMatch(/unreadable|tiktok/);
+  });
+});
+
+describe("learning", () => {
+  it("is dispatched at 02:00 UK next to the data workflows, and shown on /health", async () => {
+    const now = new Date("2026-12-26T02:00:00Z");
+    const { db, env: e } = env();
+    let d = network(now);
+    await tick(e, now);
+    expect(d).toContain("learn.yml");
+    expect(d.length).toBeGreaterThan(1); // a data workflow was due too and still went out
+    await db.run("INSERT INTO learn_reports VALUES ('2026-12-26', 'partial', ?, '{\"brief\":\"PRIVATE\"}', '2026-12-26T02:04:00.000Z')", [JSON.stringify({ steering: false, briefSheet: "written (1 rows)", problems: ["tiktok metrics missing"] })]);
+    d = network(now);
+    await tick(e, new Date("2026-12-26T02:10:00Z"));
+    expect(d).not.toContain("learn.yml");
+    vi.useFakeTimers({ now: new Date("2026-12-26T09:00:00Z"), toFake: ["Date"] });
+    const text = await (await worker.fetch(new Request("https://w/health"), e)).text();
+    const h = JSON.parse(text) as { alerts: string[]; learning: Record<string, unknown> };
+    expect(h.learning).toMatchObject({ switch: "on", day: "2026-12-26", status: "partial", briefSheet: "written (1 rows)" });
+    expect(h.alerts).toContain("learning 2026-12-26: tiktok metrics missing");
+    expect(text).not.toContain("PRIVATE");
   });
 });

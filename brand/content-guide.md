@@ -96,7 +96,7 @@ Want your repo or product promoted next? DM us now.
 
 ## 6. Daily themes (06:21)
 
-One theme a day, in this order, never the same one two days running. Topics, words, hooks and exclusions are in `config/themes.json`. The Friday 10:41 recap has no theme.
+One theme a day, in this order, never the same one two days running. Once enough posts can be compared, themes that do well come up more often (README, "Auto-learn loop"); every rule below still applies. Topics, words, hooks and exclusions are in `config/themes.json`. The Friday 10:41 recap has no theme.
 
 1. Trending today · 2. Claude, plugins & MCP · 3. Free alternatives to paid apps · 4. Make money & side hustles · 5. AI agents, self-hosted & dev tools · 6. ChatGPT & Meta AI · 7. Hidden gems · 8. Build your own X · 9. Automate your work · 10. Learn to code & career · 11. Design & UI · 12. Privacy & security · 13. Mac & iPhone apps · 14. Games & game engines · 15. Ethical hacking & security
 

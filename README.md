@@ -60,12 +60,13 @@ Everything runs on free tiers that don't need a credit card: **Cloudflare Worker
 | `summaries` | daily, after prune | Gemini summaries for the top 40 repos and template summaries for the rest. Never fails | ≤1k |
 | `social` | 3 h and 1.5 h before each carousel post (Worker, UK time) | Generate the next Instagram carousel, schedule it in Buffer, re-check queued posts (see "Instagram carousels") | ~10 |
 | `extras` | hourly 08:00–20:00 UK, and 30 min after a live launch post or Story (Worker) | Prepare the 12:00 promo Story, check for big AI launches, read live posts back from Buffer (see "Launch posts and promo Story") | ~10 |
+| `learn` | daily 02:00 UK (Worker) | Read post metrics from Buffer, score the posts, adjust the daily theme and hook weights, write the `insights` and `brief` sheets (see "Auto-learn loop") | ~300 |
 | `channels` | by hand only | Draft test for TikTok and YouTube (see "TikTok and YouTube") | ~2 |
 | `digests` | daily, after summaries | Weekly digest for the last full ISO week, monthly for the last full month, if missing and fully covered by tracking. Gemini intro, template fallback | ≤2 |
 
 **Reliable schedule.** GitHub's own cron skipped most "hourly" runs (6 runs in ~30 h). The small `gitrepos-cron` Worker (`cron/`) runs a Cron Trigger every 10 minutes on Workers Free and starts the workflows with `workflow_dispatch`:
 - **Slots:** hourly from :05, metadata at 00:40 / 06:40 / 12:40 / 18:40, daily at 01:20 (UTC). `social` 3 h and 1.5 h before each carousel post (UK local time, follows GMT/BST). A slot stays due until a run of that workflow exists for it, so a missed tick catches up on the next one. Cancelled and deploy-only runs don't count.
-- **No double runs:** a workflow that's already queued or running is skipped, and nothing is dispatched while another run is waiting in the shared `data-branch` queue (GitHub keeps only one waiting run per group, so a new one would cancel it). At most one dispatch per tick, daily → metadata → hourly → social. `social` has its own `social` concurrency group, so it never waits in or disturbs the `data-branch` queue. `reels` and `extras` have their own groups too and are dispatched alongside.
+- **No double runs:** a workflow that's already queued or running is skipped, and nothing is dispatched while another run is waiting in the shared `data-branch` queue (GitHub keeps only one waiting run per group, so a new one would cancel it). At most one dispatch per tick, daily → metadata → hourly → social. `social` has its own `social` concurrency group, so it never waits in or disturbs the `data-branch` queue. `reels`, `extras` and `learn` have their own groups too and are dispatched alongside.
 - **GitHub cron stays as a backup** (hourly :47, metadata :55, daily 01:50). Each workflow's first job, `gate` (`cron/src/gate.ts`), ends a `schedule` run straight away when the Worker already covered the slot. The `data-branch` concurrency group sits on the main job, so the gate never waits in the queue.
 - **Honest "updated X ago":** each tick reads `https://gitrepos.dpdns.org/status.json` (`SITE_URL` in `cron/wrangler.jsonc`). If the data is more than 2.5 h old, the Worker logs `stale` and re-dispatches hourly (at most every 50 min) even mid-slot. The site itself computes the age in the browser (see "Requests and size").
 - **Logs:** every decision goes to Workers Logs. Dispatches, errors, blocked skips and stale alerts also go to the D1 `dispatch_log` table (kept 14 days). `https://gitrepos-cron.gitrepos.workers.dev/health` starts with `ok` and `alerts`: a carousel or reel not confirmed sent by Buffer an hour after its slot (failed, missed, skipped for lack of safe repos, never generated), the same for TikTok and YouTube once they are live, a change in Buffer's API schema (checked hourly, no key needed), or a bad dispatch token. Each new alert also gets one `dispatch_log` `error` row starting `ALERT`. Below that: the token status, the last dispatch, the site's data age, the last carousel slots with their Instagram links, reels status and the last 20 log rows.
@@ -351,6 +352,23 @@ The same posts also go to TikTok [@gitrepos.si](https://www.tiktok.com/@gitrepos
 - **`/health`** has a `channels` section with the last posts per channel (status, reason, link), and `alerts` lists the ones that failed or weren't confirmed sent.
 - **Draft test:** **Actions → channels → Run workflow**, then pick `tiktok-carousel`, `tiktok-reel` or `youtube-reel`. It prints the channel's id, uploads the newest carousel or reel, creates one Buffer draft, reads it back and deletes it. Nothing is scheduled or stored. Run it for a channel before switching it to `live`.
 
+### Auto-learn loop
+
+Workflow `learn.yml`, job `jobs/learn.ts`, code `lib/learning/`. Daily at about 02:00 UK. It posts nothing.
+
+1. **Collect:** metrics of every post we sent in the last 30 days (YouTube 90) from Buffer, stored per day in D1 (`learn_snapshots`, `learn_posts`). Networks report different things: saves only on Instagram, watch time only on TikTok and Instagram Reels, no follows on reels. What isn't reported is left out, never counted as 0.
+2. **Score:** 100 = typical for that platform. Saves + shares 35%, views + watch time 25%, follows 20%, comments 20%, adjusted for the post's age and compared with the median of the 30 days before it. An Instagram + TikTok carousel counts once, with the average of both.
+3. **Learn:** themes and hook styles, from the last 120 days. Nothing changes until 3 themes have 3 posts each. A weight moves at most 10% a day and 25% in 7 days, and stays between 0.25 and 3.
+4. **Use:** only the daily carousel's theme order and hook style. About 70% of days try a proven theme first, the rest the least-tested ones. Every safety rule, the schedule and the required caption lines are checked exactly as before.
+5. **Tell Instinct:** two sheets in `gitrepos-insta-log.xlsx`, one upload. `insights` has a row per live reel (last 7 days refreshed), `brief` a row per day (last 30). All other sheets are copied byte for byte and checked before the upload. If someone changes the file meanwhile it starts again, 3 times at most.
+
+- **Switch:** `config/learning.json` → `"learning": "off"` goes back to the plain rotation and freezes the weights. Metrics, insights and the brief carry on.
+- **`/health`** has a `learning` section: last run, coverage, top and bottom themes, weights changed and why, both sheets' status. Problems are also in `alerts`. It and the Actions log are public, so they never show the brief, captions or raw numbers.
+- **Drive access:** share the log file with the service account as **Editor**; the folder stays Viewer. The posting jobs still sign in read-only.
+- **Backups:** the last 7 versions of the workbook from before each write are in D1. By hand: `npx tsx jobs/learn.ts backups`, then `npx tsx jobs/learn.ts export-backup <id>` saves one to `.data/` (git-ignored; the repo is public, never commit it).
+- **`/latest` visits (optional):** add the secret `CF_ANALYTICS_TOKEN`, a Cloudflare API token with only **Account → Account Analytics → Read**. Visits after each post are stored in the report, not scored.
+- **Test by hand:** **Actions → learn → Run workflow**, `dry_run` ticked: reads everything, writes nothing. Unticked is a real run; more than one a day is fine.
+
 ### Buffer setup (one time)
 
 1. **Connect @gitrepos.si in Buffer.** It must be an Instagram **Business or Creator** account, so Buffer publishes automatically. Personal profiles only get reminders.
@@ -448,6 +466,7 @@ In the repo, go to **Settings → Secrets and variables → Actions**.
 | `GH_PAT` | optional, from step 3. The name can't start with `GITHUB_` |
 | `GEMINI_API_KEY` | optional, from step 4 (summaries, digest intros, carousel copy) |
 | `BUFFER_API_KEY` | for Instagram carousels (see "Buffer setup") |
+| `CF_ANALYTICS_TOKEN` | optional, `/latest` visits in the learning report (see "Auto-learn loop") |
 
 The site URL isn't a variable: it's `SITE_URL` in `lib/site.ts`. A leftover `NEXT_PUBLIC_SITE_URL` variable is ignored by the workflows and can be deleted.
 
@@ -535,6 +554,7 @@ The tests cover:
 - the D1 REST client: parameter/statement chunking, retries, budget
 - the Gemini fallback paths
 - the domain: redirect Worker (path, query, 301), one canonical host across `lib/site.ts`, both wrangler configs and the cron Worker, and the preflight zone-permission probe
+- the auto-learn loop: scoring, age and median normalisation, missing metrics, the 3-post minimum, the caps, the 70/30 pick, the switch, the insight and brief text, and the Excel sheets (nothing else in the workbook changes, retries, backups)
 - the schedule: slots, catch-up, no double dispatch, the data-branch queue rule, priority, stale re-dispatch, and the backup-cron gate
 - the schema and seed, loaded into the real migrations on `node:sqlite`
 - page selection and stable pages (priority, pins, budget, retirement, prune protection, first publication)

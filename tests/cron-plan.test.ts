@@ -21,6 +21,10 @@ import {
   extrasAlerts,
   extrasDecision,
   type ExtrasPostRow,
+  learnAlerts,
+  learnDecision,
+  learnHealth,
+  type LearnReportRow,
 } from "../cron/src/plan";
 
 const at = (iso: string) => new Date(iso);
@@ -339,6 +343,55 @@ describe("extras.yml (launch posts and the promo Story)", () => {
     expect(msgs("2026-12-22T15:30:00Z", {})[0]).toMatch(/launch check: last ran/);
     expect(msgs(now, { lastCheck: { ...base.lastCheck, status: "failed" } })[0]).toMatch(/launch check failed/);
     expect(msgs(now, { stories: [post({ status: "ERROR" })], lastCheck: null, launchesLive: false, storyLive: false })).toEqual([]);
+  });
+});
+
+describe("learn.yml (auto-learn loop)", () => {
+  const ran = (createdAt: string, over: Partial<RunInfo> = {}) => run("learn.yml" as Workflow, createdAt, over);
+  const report = (day: string, over: Partial<LearnReportRow> = {}): LearnReportRow => ({ day, status: "ok", public: "{}", updated_at: `${day}T02:05:00.000Z`, ...over });
+  const go = (iso: string, runs: RunInfo[] = [], last: LearnReportRow | null = null) => learnDecision(at(iso), runs, last).dispatch;
+
+  it("starts at 02:00 UK time in GMT and BST, also on the days the clocks change", () => {
+    const first = (day: string) => {
+      for (let m = 0; m < 24 * 60; m += 10) {
+        const t = new Date(Date.parse(`${day}T00:00:00Z`) + m * 60_000);
+        if (learnDecision(t, [], null).dispatch) return t.toISOString().slice(11, 16);
+      }
+    };
+    expect(first("2027-01-15")).toBe("02:00");
+    expect(first("2027-07-15")).toBe("01:00");
+    expect(first("2027-03-28")).toBe("01:00"); // 01:00 GMT becomes 02:00 BST
+    expect(first("2027-10-31")).toBe("02:00"); // 02:00 BST becomes 01:00 GMT, so an hour later
+  });
+
+  it("once a day; retried hourly without a report, 3 times at most, never from 05:00", () => {
+    expect(go("2027-01-15T02:10:00Z", [], report("2027-01-14"))).toBe(true);
+    expect(go("2027-01-15T02:10:00Z", [], report("2027-01-15"))).toBe(false);
+    expect(go("2027-01-15T02:10:00Z", [], report("2027-01-15", { status: "partial" }))).toBe(false);
+    const one = ran("2027-01-15T02:00:05Z");
+    expect(go("2027-01-15T02:10:00Z", [one])).toBe(false);
+    expect(go("2027-01-15T03:10:00Z", [one])).toBe(true);
+    expect(go("2027-01-15T03:10:00Z", [one], report("2027-01-15", { status: "failed" }))).toBe(true);
+    expect(go("2027-01-15T03:10:00Z", [ran("2027-01-15T02:00:05Z", { status: "in_progress", conclusion: null })])).toBe(false);
+    const three = ["02:00", "03:10", "04:20"].map((t) => ran(`2027-01-15T${t}:05Z`));
+    expect(go("2027-01-15T04:50:00Z", [three[0], ran("2027-01-15T02:01:05Z"), ran("2027-01-15T02:02:05Z")])).toBe(false);
+    expect(go("2027-01-15T04:20:00Z", three.slice(0, 2))).toBe(true);
+    expect(go("2027-01-15T05:00:00Z")).toBe(false);
+    expect(go("2027-01-15T02:00:00Z", [ran("2027-01-14T15:00:00Z")])).toBe(true); // yesterday's test by hand
+  });
+
+  it("alerts on a night without a report and on the report's problems", () => {
+    const msgs = (iso: string, last: LearnReportRow | null, started = true) => learnAlerts(at(iso), last, started).map((a) => a.message);
+    expect(msgs("2027-01-15T12:00:00Z", null, false)).toEqual([]); // just deployed
+    expect(msgs("2027-01-15T12:00:00Z", null)[0]).toMatch(/2027-01-15: no report/);
+    expect(msgs("2027-01-15T03:00:00Z", report("2027-01-14"))).toEqual([]);
+    expect(msgs("2027-01-15T05:00:00Z", report("2027-01-14"))[0]).toMatch(/2027-01-15: no report/);
+    const bad = report("2027-01-15", { status: "partial", public: JSON.stringify({ problems: ["tiktok metrics missing"], briefSheet: "gave up" }) });
+    expect(msgs("2027-01-15T12:00:00Z", bad)).toEqual(["learning 2027-01-15: tiktok metrics missing"]);
+    expect(newAlerts(at("2027-01-15T02:10:00Z"), learnAlerts(at("2027-01-15T02:10:00Z"), bad, true))).toHaveLength(1);
+    expect(msgs("2027-01-15T12:00:00Z", report("2027-01-15", { status: "failed", public: "not json" }))).toEqual(["learning 2027-01-15: failed"]);
+    expect(learnHealth(bad, "on")).toMatchObject({ switch: "on", status: "partial", briefSheet: "gave up" });
+    expect(learnHealth(null, "off")).toEqual({ switch: "off", lastRun: "not run yet" });
   });
 });
 

@@ -188,6 +188,37 @@ export function extrasDecision(now: Date, runs: readonly RunInfo[], live: readon
   return { dispatch: true, reason: `hourly launch check and Story (${EXTRAS.fromHour}:00–${EXTRAS.toHour}:00 UK)` };
 }
 
+/**
+ * Auto-learn loop (learn.yml, own concurrency group, dispatched alongside plan()'s choice like
+ * reels): once from 02:00 UK, retried after an hour while there is no usable report for today, never
+ * from 05:00 on, so it is out of the way before the 06:21 carousel's last check.
+ */
+export const LEARN = { workflow: "learn.yml", from: "02:00", until: "05:00", retryMin: 60, maxRuns: 3 } as const;
+
+/** The newest learn_reports row. */
+export interface LearnReportRow {
+  day: string;
+  status: string;
+  public: string;
+  updated_at: string;
+}
+
+const learnedToday = (now: Date, last: LearnReportRow | null) => !!last && last.day === ukClock(now).date && last.status !== "failed";
+
+export function learnDecision(now: Date, runs: readonly RunInfo[], last: LearnReportRow | null): { dispatch: boolean; reason: string } {
+  const { minutes } = ukClock(now);
+  if (minutes < hmMinutes(LEARN.from) || minutes >= hmMinutes(LEARN.until)) return { dispatch: false, reason: "outside the learning hours" };
+  if (learnedToday(now, last)) return { dispatch: false, reason: "today's learning report is there" };
+  // The clocks change before 02:00 UK local time, so the window itself is always plain minutes.
+  const since = now.getTime() - (minutes - hmMinutes(LEARN.from)) * MIN - MIN;
+  const mine = runs.filter((r) => r.workflow === LEARN.workflow && r.conclusion !== "cancelled" && Date.parse(r.createdAt) >= since);
+  const busy = runs.find((r) => r.workflow === LEARN.workflow && isActive(r));
+  if (busy) return { dispatch: false, reason: `learn run ${busy.id} is already ${busy.status}` };
+  if (mine.length >= LEARN.maxRuns) return { dispatch: false, reason: `learn already ran ${mine.length} times tonight` };
+  if (mine.some((r) => now.getTime() - Date.parse(r.createdAt) < LEARN.retryMin * MIN)) return { dispatch: false, reason: `learn ran less than ${LEARN.retryMin} min ago` };
+  return { dispatch: true, reason: mine.length ? "learning retry (no report yet)" : `daily learning run (${LEARN.from} UK)` };
+}
+
 // ---------------------------------------------------------------------------
 // Alerts (/health): a post that didn't go out must show up, not stay silent
 // ---------------------------------------------------------------------------
@@ -197,7 +228,7 @@ export const ALERT_AFTER_MS = 60 * MIN;
 const ALERT_WINDOW_MS = 48 * HOUR;
 
 export interface Alert {
-  kind: "social" | "reels" | "buffer" | "extras" | "channels";
+  kind: "social" | "reels" | "buffer" | "extras" | "channels" | "learning";
   message: string;
   /** When the problem became an alert (ms): tick() logs it to dispatch_log on the first tick after. */
   since: number | null;
@@ -430,6 +461,41 @@ export function channelAlerts(now: Date, rows: readonly ChannelPostRow[], live: 
 
 /** Alerts that became due in the 10 minutes up to `now` (one dispatch_log row each, once). */
 export const newAlerts = (now: Date, alerts: readonly Alert[]) => alerts.filter((a) => a.since !== null && a.since <= now.getTime() && a.since > now.getTime() - 10 * MIN);
+
+const learnReport = (row: LearnReportRow): Record<string, unknown> => {
+  try {
+    return (JSON.parse(row.public) as Record<string, unknown>) ?? {};
+  } catch {
+    return {};
+  }
+};
+
+/**
+ * What the last learning run reported as a problem, and a night without any report. `started`: the
+ * Worker has dispatched it before (so nothing is missing on the day it is first deployed).
+ */
+export function learnAlerts(now: Date, last: LearnReportRow | null, started: boolean): Alert[] {
+  const { date, minutes } = ukClock(now);
+  const over = minutes >= hmMinutes(LEARN.until);
+  const due = over ? date : ukClock(new Date(now.getTime() - DAY)).date;
+  if (!last || last.day < due) {
+    if (!last && !started) return [];
+    const [y, m, d] = due.split("-").map(Number);
+    return [{ kind: "learning", message: `learning ${due}: no report (did learn.yml run?)`, since: ukWallToUtc(y, m, d, hmMinutes(LEARN.until) / 60, 0).getTime() }];
+  }
+  const problems = learnReport(last).problems;
+  const since = Date.parse(last.updated_at);
+  const list = Array.isArray(problems) ? problems.filter((p): p is string => typeof p === "string") : [];
+  if (!list.length && last.status !== "ok") list.push(last.status);
+  return list.map((p) => ({ kind: "learning", message: `learning ${last.day}: ${p.slice(0, 300)}`, since }));
+}
+
+/** The learning section of /health. */
+export function learnHealth(last: LearnReportRow | null, learning: string) {
+  if (!last) return { switch: learning, lastRun: "not run yet" };
+  const { problems, coverage, themes, weightsChanged, insightsSheet, briefSheet, visits, steering } = learnReport(last);
+  return { switch: learning, lastRun: last.updated_at, day: last.day, status: last.status, steering, coverage, themes, weightsChanged, insightsSheet, briefSheet, visits, problems };
+}
 
 /**
  * Buffer's public GraphQL schema (introspection works without a key): the input fields our

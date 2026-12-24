@@ -5,6 +5,7 @@
  * Only the handoff folder and its children are touched: the log file must sit in the folder, a
  * reel's folder must be a direct child with the exact name (never a shortcut), and each of its
  * files must be a regular file with the exact name. Nothing is ever shared, converted or written.
+ * (The learner writes two sheets of the log with a client of its own, lib/learning/log-write.ts.)
  * IDs never leave this module in messages (callers register them with redact()).
  */
 import { createSign } from "node:crypto";
@@ -43,20 +44,20 @@ export function parseServiceAccountKey(raw: string | undefined): ServiceAccountK
 const b64url = (b: Buffer | string) => Buffer.from(b).toString("base64url");
 
 /** Signed JWT assertion for the token endpoint. Exported for tests. */
-export function jwtAssertion(key: ServiceAccountKey, now: Date): string {
+export function jwtAssertion(key: ServiceAccountKey, now: Date, scope = DRIVE_SCOPE): string {
   const iat = Math.floor(now.getTime() / 1000);
   const head = b64url(JSON.stringify({ alg: "RS256", typ: "JWT" }));
-  const claims = b64url(JSON.stringify({ iss: key.client_email, scope: DRIVE_SCOPE, aud: TOKEN_URL, iat, exp: iat + 3600 }));
+  const claims = b64url(JSON.stringify({ iss: key.client_email, scope, aud: TOKEN_URL, iat, exp: iat + 3600 }));
   const sig = createSign("RSA-SHA256").update(`${head}.${claims}`).sign(key.private_key);
   return `${head}.${claims}.${b64url(sig)}`;
 }
 
-export async function driveToken(key: ServiceAccountKey, opts: { fetchImpl?: typeof fetch; now?: Date } = {}): Promise<string> {
+export async function driveToken(key: ServiceAccountKey, opts: { fetchImpl?: typeof fetch; now?: Date; scope?: string } = {}): Promise<string> {
   const f = opts.fetchImpl ?? fetch;
   const res = await f(TOKEN_URL, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion: jwtAssertion(key, opts.now ?? new Date()) }).toString(),
+    body: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion: jwtAssertion(key, opts.now ?? new Date(), opts.scope) }).toString(),
     signal: AbortSignal.timeout(20_000),
   });
   const body = (await res.json().catch(() => ({}))) as { access_token?: string; error?: string; error_description?: string };
