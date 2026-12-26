@@ -228,7 +228,7 @@ export const ALERT_AFTER_MS = 60 * MIN;
 const ALERT_WINDOW_MS = 48 * HOUR;
 
 export interface Alert {
-  kind: "social" | "reels" | "buffer" | "extras" | "channels" | "learning" | "competitors";
+  kind: "social" | "reels" | "buffer" | "extras" | "channels" | "learning" | "competitors" | "longform";
   message: string;
   /** When the problem became an alert (ms): tick() logs it to dispatch_log on the first tick after. */
   since: number | null;
@@ -756,4 +756,160 @@ export function competitorAlerts(now: Date, rows: readonly CompetitorReadRow[], 
     if (!unread(now, last)) return [];
     return [{ kind: "competitors", message: `competitors ${last.day}: ${s} not read${isBlocked(last) ? ", blocked" : ""} (${last.reason ?? "the step stopped"})`, since: Date.parse(last.updated_at) + (last.status === "started" ? HOUR : 0) }];
   });
+}
+
+// ---------------------------------------------------------------------------
+// Weekly long-form YouTube video (longform.yml, own concurrency group)
+// ---------------------------------------------------------------------------
+
+/**
+ * UK local. render: Saturday from, Sunday until (no start after it), again after retryMin while the
+ * week's video isn't there. The rest is Sunday: check looks at the scheduled video once, follow runs
+ * every tick from the publish time until it is public and the teasers are sent. Times must match
+ * config/longform.json (a test checks).
+ */
+export const LONGFORM = {
+  workflow: "longform.yml",
+  render: { from: "10:00", until: "14:00", retryMin: 120, maxRuns: 6 },
+  check: "12:00",
+  publish: "17:00",
+  follow: { until: "19:20" },
+  teaserLatest: "19:00",
+  teaserCheckMin: 30,
+} as const;
+
+export interface LongformRow {
+  id: string;
+  mode: string;
+  week: string;
+  publish_at: string;
+  status: string;
+  variant: string | null;
+  title: string | null;
+  youtube_id: string | null;
+  privacy: string | null;
+  processing: string | null;
+  duration_sec: number | null;
+  thumbnail: string | null;
+  problem: string | null;
+  note: string | null;
+  attempts: number;
+  updated_at: string;
+}
+
+export interface LongformTeaserRow {
+  video_id: string;
+  channel: string;
+  slot_at: string;
+  status: string;
+  link: string | null;
+  note: string | null;
+  updated_at: string;
+}
+
+const longformUndone = (r: LongformRow | undefined) => !r || r.status === "WORKING" || r.status === "FAILED";
+const longformAt = (sunday: string, hm: string, plusDays = 0) => {
+  const [y, m, d] = sunday.split("-").map(Number);
+  return ukWallToUtc(y, m, d + plusDays, Number(hm.slice(0, 2)), Number(hm.slice(3, 5))).getTime();
+};
+/** The Sunday of the week whose render window is open or was last open. */
+const longformSunday = (now: Date): string => {
+  const { date } = ukClock(now);
+  const noon = Date.parse(`${date}T12:00:00Z`);
+  const day = new Date(noon).getUTCDay();
+  return new Date(noon + (day === 6 ? DAY : -day * DAY)).toISOString().slice(0, 10);
+};
+
+export function longformDecision(now: Date, runs: readonly RunInfo[], mode: string, rows: readonly LongformRow[], teasers: readonly LongformTeaserRow[]): { dispatch: boolean; reason: string } {
+  const t = now.getTime();
+  const mine = runs.filter((r) => r.workflow === LONGFORM.workflow && r.conclusion !== "cancelled");
+  const busy = runs.find((r) => r.workflow === LONGFORM.workflow && isActive(r));
+  if (busy) return { dispatch: false, reason: `longform run ${busy.id} is already ${busy.status}` };
+  const since = (from: number) => mine.filter((r) => Date.parse(r.createdAt) >= from);
+  const sunday = longformSunday(now);
+
+  const from = longformAt(sunday, LONGFORM.render.from, -1);
+  if (t >= from && t < longformAt(sunday, LONGFORM.render.until)) {
+    const row = rows.find((r) => r.mode === mode && r.id === `longform-${sunday}`);
+    if (longformUndone(row)) {
+      const ran = since(from);
+      if (ran.length >= LONGFORM.render.maxRuns) return { dispatch: false, reason: `longform already ran ${ran.length} times for ${sunday}` };
+      if (since(t - LONGFORM.render.retryMin * MIN).length) return { dispatch: false, reason: `longform ran less than ${LONGFORM.render.retryMin} min ago` };
+      return { dispatch: true, reason: `${ran.length ? "retry" : "render"} of the ${sunday} video (mode ${mode})` };
+    }
+  }
+
+  // Only live videos have anything to follow.
+  const live = rows.find((r) => r.mode === "live" && r.week === sunday && ["IN_FLIGHT", "CHECK", "UPLOADED", "PUBLIC"].includes(r.status));
+  if (!live) return { dispatch: false, reason: "no long-form video to render or follow now" };
+  const check = longformAt(sunday, LONGFORM.check);
+  if (live.status !== "PUBLIC" && t >= check && t < check + HOUR && !since(check).length) return { dispatch: true, reason: `check the scheduled video ${live.id}` };
+  const own = teasers.filter((x) => x.video_id === live.id);
+  if (t >= longformAt(sunday, LONGFORM.publish) && t < longformAt(sunday, LONGFORM.follow.until)) {
+    if (live.status !== "PUBLIC") return { dispatch: true, reason: `confirm that ${live.id} is public` };
+    const open = own.find((x) => x.status === "READY" || x.status === "FAILED");
+    if (open) return { dispatch: true, reason: `send the ${open.channel} teaser of ${live.id}` };
+  }
+  for (const x of own) {
+    const due = Date.parse(x.slot_at) + LONGFORM.teaserCheckMin * MIN;
+    if (["SCHEDULED", "CHECK", "IN_FLIGHT"].includes(x.status) && t >= due && t < due + HOUR && !since(due).length) return { dispatch: true, reason: `check the ${x.channel} teaser of ${live.id}` };
+  }
+  return { dispatch: false, reason: `long-form video ${live.id}: nothing to do now` };
+}
+
+/** `started`: longform.yml was dispatched for this week (nothing is missing before its first weekend). */
+export function longformAlerts(now: Date, mode: string, rows: readonly LongformRow[], teasers: readonly LongformTeaserRow[], started: boolean): Alert[] {
+  const t = now.getTime();
+  const alerts: Alert[] = [];
+  const add = (message: string, since: number) => {
+    if (since <= t && t - since < ALERT_WINDOW_MS) alerts.push({ kind: "longform", message: `long-form video ${message}`, since });
+  };
+  const sunday = longformSunday(now);
+  const row = rows.find((r) => r.mode === mode && r.id === `longform-${sunday}`);
+  if (mode !== "dry-run" && started && longformUndone(row)) add(`${sunday}: not rendered in time${row?.note ? ` (${row.note.slice(0, 200)})` : ""}`, longformAt(sunday, LONGFORM.render.until));
+  for (const r of rows.filter((x) => x.mode !== "dry-run")) {
+    const at = Date.parse(r.publish_at);
+    const seen = Date.parse(r.updated_at);
+    // Looked at every few minutes after its time: one alert, not one per look.
+    const since = r.mode === "live" && seen > at + 10 * MIN ? at + 10 * MIN : seen;
+    const name = `${r.id} (${r.mode})`;
+    if (r.problem) add(`${name}: ${r.problem.slice(0, 300)}`, since);
+    else if (r.status === "CHECK") add(`${name}: unclear if the upload arrived (${(r.note ?? "").slice(0, 160)}); look in YouTube Studio`, since);
+    else if (r.status === "ERROR") add(`${name}: ${(r.note ?? "ERROR").slice(0, 200)}`, since);
+    else if (r.status === "IN_FLIGHT") add(`${name}: the upload was interrupted`, seen + 3.5 * HOUR);
+    else if (r.mode === "live" && r.status === "UPLOADED") add(`${name}: not confirmed public after its time`, at + 25 * MIN);
+    if (r.thumbnail === "failed") add(`${name}: ${(r.note ?? "the thumbnail was refused").slice(0, 300)}`, seen);
+  }
+  for (const x of teasers) {
+    const slot = Date.parse(x.slot_at);
+    const name = `teaser on ${x.channel} (${x.video_id})`;
+    if (["ERROR", "NEEDS_REVIEW", "CHECK", "SKIPPED"].includes(x.status)) add(`${name}: ${x.status}${x.note ? ` ${x.note.slice(0, 200)}` : ""}`, Date.parse(x.updated_at));
+    else if (x.status === "READY" || x.status === "FAILED") add(`${name}: not sent${x.note ? ` (${x.note.slice(0, 200)})` : ""}`, longformAt(ukClock(new Date(slot)).date, LONGFORM.follow.until) + 10 * MIN);
+    else if (x.status !== "PUBLISHED") add(`${name}: not confirmed sent`, slot + ALERT_AFTER_MS + 30 * MIN);
+  }
+  return alerts;
+}
+
+/** The longform section of /health. Unlisted ids of private tests are not shown (the page is public). */
+export function longformHealth(mode: string, rows: readonly LongformRow[], teasers: readonly LongformTeaserRow[]) {
+  return {
+    mode,
+    schedule: `render Sat ${LONGFORM.render.from} UK, public Sun ${LONGFORM.publish} UK`,
+    videos: rows.slice(-4).reverse().map((r) => ({
+      id: r.id,
+      mode: r.mode,
+      week: r.week,
+      topic: r.variant,
+      status: r.status,
+      attempts: r.attempts,
+      ...(r.status === "PUBLIC" && r.youtube_id ? { title: r.title, link: `https://www.youtube.com/watch?v=${r.youtube_id}` } : {}),
+      privacy: r.privacy,
+      processing: r.processing,
+      seconds: r.duration_sec,
+      thumbnail: r.thumbnail,
+      problem: r.problem?.slice(0, 300) ?? null,
+      note: r.note?.slice(0, 200) ?? null,
+      teasers: teasers.filter((x) => r.mode === "live" && x.video_id === r.id).map((x) => ({ channel: x.channel, at: x.slot_at, status: x.status, link: x.link, note: x.note?.slice(0, 200) ?? null })),
+    })),
+  };
 }

@@ -11,6 +11,9 @@
  *
  * Launch posts (launch_posts, live mode) appear the same way, with the link to the announcement and
  * any related repos. Dry-run ones never do.
+ *
+ * The weekly long-form video (longform_videos, live mode) appears once it is confirmed public, with
+ * its YouTube link and repos.
  */
 import { isHidden, type HiddenSet } from "./hidden";
 
@@ -32,13 +35,13 @@ export interface LatestRepo {
 
 export interface LatestPost {
   id: string;
-  kind: "daily" | "weekly" | "reel" | "launch";
+  kind: "daily" | "weekly" | "reel" | "launch" | "video";
   slotAt: string;
   title: string;
   /** Cover slide (remote PNG); the page prefers the local thumbnail when the build made one. */
   coverUrl: string | null;
   repos: LatestRepo[];
-  /** Launch posts: the announcement. */
+  /** Launch posts: the announcement. Videos: YouTube. */
   source?: { url: string; label: string };
 }
 
@@ -74,6 +77,15 @@ export interface LatestSourceReel {
 
 /** Reel ids are slug-safe (the thumbnail step only takes [a-z0-9-] ids). */
 export const reelLatestId = (folder: string) => `reel-${folder.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
+
+/** A long-form video that is public (lib/longform/store.ts). */
+export interface LatestSourceVideo {
+  id: string;
+  slotAt: string;
+  title: string;
+  youtubeId: string;
+  repos: { id: number; fullName: string }[];
+}
 
 /** "https://github.com/owner/name" -> [owner, name], or null. */
 export function repoFromUrl(url: string): [string, string] | null {
@@ -116,6 +128,7 @@ export function buildLatest(
     onSite: (owner: string, name: string) => boolean;
     launches?: readonly LatestSourceLaunch[];
     reels?: readonly LatestSourceReel[];
+    videos?: readonly LatestSourceVideo[];
     /** Repo id + stored text by "owner/name" (lowercase), for reels. */
     reelRepos?: ReadonlyMap<string, LatestRepoInfo & { id: number }>;
   },
@@ -142,6 +155,18 @@ export function buildLatest(
   for (const l of opts.launches ?? []) {
     if (Date.parse(l.slotAt) < from || !/^https:\/\//.test(l.sourceUrl)) continue;
     out.push({ id: l.id, kind: "launch", slotAt: l.slotAt, title: l.title, coverUrl: l.coverUrl, repos: visible(l.repos, () => null), source: { url: l.sourceUrl, label: l.sourceLabel } });
+  }
+  for (const v of opts.videos ?? []) {
+    if (Date.parse(v.slotAt) < from || !/^[A-Za-z0-9_-]{11}$/.test(v.youtubeId)) continue;
+    out.push({
+      id: v.id,
+      kind: "video",
+      slotAt: v.slotAt,
+      title: v.title,
+      coverUrl: `https://i.ytimg.com/vi/${v.youtubeId}/mqdefault.jpg`,
+      repos: visible(v.repos, () => null),
+      source: { url: `https://www.youtube.com/watch?v=${v.youtubeId}`, label: "YouTube" },
+    });
   }
   for (const r of opts.reels ?? []) {
     if (Date.parse(r.slotAt) < from) continue;

@@ -1,0 +1,17 @@
+{
+  "$comment": "Weekly long-form YouTube video (longform.yml, jobs/longform.ts, lib/longform; README, \"Long-form YouTube\"). mode: dry-run (renders and reports, uploads nothing) | private (uploads a private video to check in YouTube Studio) | live (public at the publish time, then the teaser). Only Mir changes mode. Times are UK local. voice: a Kokoro voice (af_heart, bf_emma, am_michael ...). The YouTube handle comes from config/channels.json. pronounce: written form -> how the voice should say it.",
+  "mode": "dry-run",
+  "voice": "af_heart",
+  "publish": { "weekday": "Sun", "time": "17:00" },
+  "teaser": { "time": "17:30", "latest": "19:00", "gapMinutes": 30 },
+  "repos": { "min": 6, "max": 8 },
+  "repeatDays": 60,
+  "words": { "min": 1500, "max": 1800 },
+  "minutes": { "min": 10, "max": 12 },
+  "categoryId": "28",
+  "pronounce": {
+    "CLI": "C L I", "SQL": "sequel", "PostgreSQL": "post-gress sequel", "Postgres": "post-gress", "SQLite": "sequel-light", "MySQL": "my sequel",
+    "nginx": "engine X", "npm": "N P M", "npx": "N P X", "LLM": "L L M", "LLMs": "L L Ms", "UI": "U I", "API": "A P I", "APIs": "A P Is", "SDK": "S D K", "MCP": "M C P",
+    "OAuth": "oh-auth", "YAML": "yammel", "JSON": "jay-son", "GitHub": "git hub", "GitRepos": "git repos", "macOS": "mac O S", "iOS": "I O S", "TypeScript": "type script", "Kubernetes": "koo-ber-net-ees", "README": "read me", "VS Code": "V S code", "gitrepos.dpdns.org": "git repos dot D P D N S dot org"
+  }
+}

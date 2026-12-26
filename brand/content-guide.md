@@ -128,3 +128,15 @@ Every day at 12:00 UK: one image, 1080×1920, four designs in turn (`lib/story/s
 > Promote your GitHub repo or product · Stories from $2.99 · DM @gitrepos.si
 
 The price comes from `config/prices.json` (story, USD).
+
+## 9. Weekly long-form video
+
+One narrated video a week on YouTube, 10–12 minutes, Sunday 17:00 UK. Rules in code: `lib/longform/`.
+
+- **Topics:** free alternatives to paid apps, best open-source X, trending this week, our daily themes (§6). Never launches or news. Never last week's format; no repo twice in 60 days. §5 applies, and §6 for theme videos: a hacking video says, shows and writes the disclaimer.
+- **Facts only from the source (must):** every line is backed by a word-for-word quote from the README, GitHub's data or a stored pricing page.
+- **Money (must):** only prices read from the paid tool's own pricing page in the last 7 days, always with plan name and source. No total with fewer than 3. "Saved" means one person's monthly price × 12.
+- **Structure:** hook · one chapter per repo (what it does, who it's for, how to try it) · recap · call to action with `gitrepos.dpdns.org` and `gitrepos.dpdns.org/promote`.
+- **Look:** black, white and the brand gradient, as on the slides. Real screenshots only; no logos of paid tools.
+- **Voice:** Kokoro `af_heart`. The description always says the narration is an AI voice.
+- **Teaser:** 30–45 s, vertical, hook + top 3, on Instagram (LINK line) and TikTok ("All links" line) only, never as a YouTube Short.

@@ -18,6 +18,7 @@ import { getRepoByFullName, getRepoHistory, getReposByIds, latestRankingHistoryD
 import { liveLaunchesBetween } from "@/lib/extras/store";
 import { postsBetween } from "@/lib/social/store";
 import { filterHidden, hiddenHashes } from "@/lib/site-data/hidden";
+import { publicVideosSince } from "@/lib/longform/store";
 import { liveReelsBetween } from "@/lib/reels/journal";
 import { buildLatest, LATEST_DAYS, repoFromUrl } from "@/lib/site-data/latest";
 import { repoPath } from "@/lib/site-data/load";
@@ -103,7 +104,12 @@ main("build-snapshot", async (ctx) => {
     coverUrl: (JSON.parse(l.slide_urls) as string[])[0] ?? null,
     repos: JSON.parse(l.repos) as { id: number; fullName: string }[],
   }));
-  const missing = [...new Set([...posts, ...launches].flatMap((p) => p.repos.map((r) => r.id)))].filter((id) => !builtById.has(id));
+  // Weekly long-form videos confirmed public on YouTube.
+  const videos = await publicVideosSince(db, new Date(now.getTime() - LATEST_DAYS * 86_400_000)).catch((e) => {
+    console.warn(`[build-snapshot] longform_videos unavailable: ${(e as Error)?.message ?? e}`);
+    return [];
+  });
+  const missing = [...new Set([...posts, ...launches, ...videos].flatMap((p) => p.repos.map((r) => r.id)))].filter((id) => !builtById.has(id));
   const info = new Map<number, { summary: string | null; description: string | null }>();
   for (const r of repos) info.set(r.id, { summary: r.summary, description: r.description });
   for (const r of missing.length ? await getReposByIds(db, missing) : []) info.set(r.id, { summary: r.summary, description: r.description });
@@ -125,6 +131,7 @@ main("build-snapshot", async (ctx) => {
     info,
     onSite: (o, n) => builtPaths.has(repoPath(o, n)),
     launches,
+    videos,
     reels: reels.filter((r) => r.slotAt && r.repoUrl).map((r) => ({ folder: r.folder, slotAt: r.slotAt!, repoUrl: r.repoUrl!, title: r.title, thumbnailUrl: r.thumbnailUrl })),
     reelRepos,
   });

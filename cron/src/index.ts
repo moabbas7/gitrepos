@@ -19,6 +19,8 @@
  *    alerts on them per channel.
  *  - Learning: dispatches learn.yml once a day from 02:00 UK (retried hourly until 05:00 while there is
  *    no report), and shows its last report (D1 learn_reports) and competitor readings (competitor_reads).
+ *  - Long-form video: dispatches longform.yml for the weekly render (Saturday 10:00 UK, retried until
+ *    Sunday 14:00) and to follow a live video and its teasers on Sunday (D1 longform_videos).
  *  - Alerts: carousels, reels, launch posts and Stories not confirmed sent an hour after their slot, and Buffer schema
  *    changes (checked hourly, no key needed). Each new alert gets one dispatch_log `error` row.
  *  - GET /health: `alerts` first, then token status, site data age, carousel slots, reels, launches, story,
@@ -29,6 +31,7 @@ import channelsConfig from "../../config/channels.json";
 import competitorsConfig from "../../config/competitors.json";
 import launchesConfig from "../../config/launches.json";
 import learningConfig from "../../config/learning.json";
+import longformConfig from "../../config/longform.json";
 import reelsConfig from "../../config/reels.json";
 import storyConfig from "../../config/story.json";
 import {
@@ -45,6 +48,10 @@ import {
   learnAlerts,
   learnDecision,
   learnHealth,
+  LONGFORM,
+  longformAlerts,
+  longformDecision,
+  longformHealth,
   newAlerts,
   plan,
   postNowCheckTimes,
@@ -65,6 +72,8 @@ import {
   type ExtrasPostRow,
   type LaunchCheckRow,
   type LearnReportRow,
+  type LongformRow,
+  type LongformTeaserRow,
   type ReelRow,
   type RunInfo,
   type SiteStatusResult,
@@ -154,6 +163,7 @@ export async function tick(env: Env, now: Date): Promise<void> {
   await reelsTick(env, now, runs);
   await extrasTick(env, now, runs);
   await learnTick(env, now, runs);
+  await longformTick(env, now, runs);
   await alertTick(env, now, firstTickOfHour);
 }
 
@@ -306,6 +316,38 @@ async function learnTick(env: Env, now: Date, runs: readonly RunInfo[]) {
   }
 }
 
+/** Long-form videos and teasers of the last 9 days, and whether this weekend's run was started. */
+async function longformState(env: Env, now: Date): Promise<{ rows: LongformRow[]; teasers: LongformTeaserRow[]; started: boolean }> {
+  const from = new Date(now.getTime() - 9 * 86_400_000).toISOString();
+  const recent = new Date(now.getTime() - 3 * 86_400_000).toISOString();
+  const [rows, teasers, started] = await Promise.all([
+    env.DB.prepare("SELECT id, mode, week, publish_at, status, variant, title, youtube_id, privacy, processing, duration_sec, thumbnail, problem, note, attempts, updated_at FROM longform_videos WHERE publish_at >= ? ORDER BY publish_at, updated_at").bind(from).all<LongformRow>(),
+    env.DB.prepare("SELECT video_id, channel, slot_at, status, link, note, updated_at FROM longform_teasers WHERE slot_at >= ? ORDER BY slot_at").bind(from).all<LongformTeaserRow>(),
+    env.DB.prepare("SELECT 1 AS x FROM dispatch_log WHERE workflow = ? AND action = 'dispatched' AND ts >= ? LIMIT 1").bind(LONGFORM.workflow, recent).first(),
+  ]);
+  return { rows: rows.results, teasers: teasers.results, started: !!started };
+}
+
+async function longformTick(env: Env, now: Date, runs: readonly RunInfo[]) {
+  try {
+    const s = await longformState(env, now);
+    const d = longformDecision(now, runs, longformConfig.mode, s.rows, s.teasers);
+    console.log(JSON.stringify({ workflow: LONGFORM.workflow, action: d.dispatch ? "dispatch" : "idle", reason: d.reason }));
+    if (d.dispatch) await dispatch(env, now, LONGFORM.workflow, d.reason);
+  } catch (e) {
+    console.error(`longform tick: ${String(e)}`);
+  }
+}
+
+async function longformSection(env: Env, now: Date) {
+  try {
+    const s = await longformState(env, now);
+    return longformHealth(longformConfig.mode, s.rows, s.teasers);
+  } catch (e) {
+    return { mode: longformConfig.mode, error: `unavailable: ${String(e).slice(0, 160)}` };
+  }
+}
+
 async function learningHealth(env: Env) {
   try {
     return learnHealth((await learnState(env)).last, learningConfig.learning);
@@ -386,13 +428,19 @@ async function postAlerts(env: Env, now: Date) {
   } catch (e) {
     alerts.push({ kind: "competitors", message: `competitor_reads unreadable: ${String(e).slice(0, 160)}`, since: null });
   }
+  try {
+    const s = await longformState(env, now);
+    alerts.push(...longformAlerts(now, longformConfig.mode, s.rows, s.teasers, s.started));
+  } catch (e) {
+    alerts.push({ kind: "longform", message: `longform_videos unreadable: ${String(e).slice(0, 160)}`, since: null });
+  }
   return { social, alerts };
 }
 
 /** One dispatch_log row per alert as it becomes due, and an hourly Buffer schema check. */
 async function alertTick(env: Env, now: Date, firstTickOfHour: boolean) {
   const { alerts } = await postAlerts(env, now);
-  for (const a of newAlerts(now, alerts)) await logRow(env, now, a.kind === "social" ? "social.yml" : a.kind === "extras" ? EXTRAS.workflow : a.kind === "channels" ? "channels" : a.kind === "learning" || a.kind === "competitors" ? LEARN.workflow : REELS.workflow, "error", `ALERT ${a.message}`);
+  for (const a of newAlerts(now, alerts)) await logRow(env, now, a.kind === "social" ? "social.yml" : a.kind === "extras" ? EXTRAS.workflow : a.kind === "longform" ? LONGFORM.workflow : a.kind === "channels" ? "channels" : a.kind === "learning" || a.kind === "competitors" ? LEARN.workflow : REELS.workflow, "error", `ALERT ${a.message}`);
   if (firstTickOfHour) {
     const b = await bufferSchema();
     if (b.problems.length) await logRow(env, now, "buffer", "error", `ALERT Buffer API changed: ${b.problems.join("; ")}`);
@@ -495,7 +543,7 @@ async function health(env: Env): Promise<Response> {
     const r = await gh(env, "/actions/workflows?per_page=1");
     token = r.ok ? "ok" : r.status === 401 ? "invalid" : `HTTP ${r.status}`;
   }
-  const [status, reels, extras, channels, learning, competitors, posts, buffer] = await Promise.all([siteStatus(env, now), reelsHealth(env, now), extrasHealth(env, now), channelsHealth(env, now), learningHealth(env), competitorsSection(env, now), postAlerts(env, now), bufferSchema()]);
+  const [status, reels, extras, channels, learning, competitors, longform, posts, buffer] = await Promise.all([siteStatus(env, now), reelsHealth(env, now), extrasHealth(env, now), channelsHealth(env, now), learningHealth(env), competitorsSection(env, now), longformSection(env, now), postAlerts(env, now), bufferSchema()]);
   const alerts = [
     ...posts.alerts.map((a) => a.message),
     ...buffer.problems.map((p) => `Buffer API changed: ${p}`),
@@ -516,7 +564,7 @@ async function health(env: Env): Promise<Response> {
     now: now.toISOString(),
     token,
     repo: env.REPO,
-    workflows: [...WORKFLOWS, REELS.workflow, EXTRAS.workflow, LEARN.workflow],
+    workflows: [...WORKFLOWS, REELS.workflow, EXTRAS.workflow, LEARN.workflow, LONGFORM.workflow],
     lastDispatch,
     site: {
       url: env.SITE_URL,
@@ -531,6 +579,7 @@ async function health(env: Env): Promise<Response> {
     channels,
     learning,
     competitors,
+    longform,
     buffer: { schema: buffer.error ?? (buffer.problems.length ? "changed" : "ok") },
     recent: logError ?? log,
   };

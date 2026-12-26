@@ -1,0 +1,194 @@
+name: longform (weekly YouTube video)
+
+# One narrated 10-12 min video a week from our own repo data, public on Sunday 17:00 UK, with a teaser
+# on Instagram and TikTok at 17:30. Mode: config/longform.json (dry-run | private | live, changed by
+# hand only). Rules: jobs/longform.ts; README, "Long-form YouTube".
+# Dispatched by the gitrepos-cron Worker (Saturday 10:00 UK, retries until Sunday 14:00, then the
+# follow-up on Sunday). No GitHub cron.
+#
+# Manual test: Actions -> longform -> Run workflow.
+#   dry-run: renders everything, uploads nothing; the summary shows the script and the checks.
+#   private: uploads a private video to look at in YouTube Studio. Never public, no teaser.
+#   config:  what the Worker does now: follow-up, and in the weekend hours the weekly video.
+#
+# The repo is public, so artifacts are too: only text (script, captions, report) is ever uploaded as one.
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "dry-run: render only. private: upload a private test video. config: as scheduled"
+        type: choice
+        options: [config, dry-run, private]
+        default: config
+      again:
+        description: "private: make another test although this week already has one"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: write # start a deploy-only site rebuild once a video is public (it shows on /latest)
+
+concurrency:
+  group: longform
+  cancel-in-progress: false
+
+env:
+  LONGFORM_DIR: .data/longform
+  LONGFORM_MODE: ${{ inputs.mode || 'config' }}
+  LONGFORM_AGAIN: ${{ inputs.again && 'true' || '' }}
+
+jobs:
+  longform:
+    # ubuntu-24.04 has Google Chrome.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      # Each step only gets the secrets it uses; the steps that open other people's pages, run the
+      # voice model or ffmpeg get none.
+      - name: Pre-flight checks (secrets, D1, migrations)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GH_PAT || github.token }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          D1_DATABASE_ID: ${{ secrets.D1_DATABASE_ID }}
+          D1_DAILY_WRITE_BUDGET: ${{ vars.D1_DAILY_WRITE_BUDGET || '80000' }}
+        run: npx tsx scripts/preflight.ts
+
+      # A problem here must not stop this week's render; the last step still turns the run red.
+      - name: Follow up uploaded videos and teasers
+        id: follow
+        continue-on-error: true
+        timeout-minutes: 15
+        env:
+          GITHUB_TOKEN: ${{ secrets.GH_PAT || github.token }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          D1_DATABASE_ID: ${{ secrets.D1_DATABASE_ID }}
+          D1_DAILY_WRITE_BUDGET: ${{ vars.D1_DAILY_WRITE_BUDGET || '80000' }}
+          DATA_PUSH_TOKEN: ${{ github.token }}
+          BUFFER_API_KEY: ${{ secrets.BUFFER_API_KEY }}
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+        run: npx tsx jobs/longform.ts follow
+
+      - name: Choose the topic and repos
+        id: topic
+        env:
+          GITHUB_TOKEN: ${{ secrets.GH_PAT || github.token }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          D1_DATABASE_ID: ${{ secrets.D1_DATABASE_ID }}
+          D1_DAILY_WRITE_BUDGET: ${{ vars.D1_DAILY_WRITE_BUDGET || '80000' }}
+        run: npx tsx jobs/longform.ts topic
+
+      - name: Install ffmpeg
+        if: steps.topic.outputs.go == 'true'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg
+      - name: Test the render with a tiny fixture
+        if: steps.topic.outputs.go == 'true'
+        run: npx vitest run tests/longform-render.test.ts
+      - name: Read pricing pages, take pictures
+        if: steps.topic.outputs.go == 'true'
+        timeout-minutes: 25
+        run: npx tsx jobs/longform.ts capture
+      - name: Write the script
+        if: steps.topic.outputs.go == 'true'
+        timeout-minutes: 25
+        env:
+          GITHUB_TOKEN: ${{ secrets.GH_PAT || github.token }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          D1_DATABASE_ID: ${{ secrets.D1_DATABASE_ID }}
+          D1_DAILY_WRITE_BUDGET: ${{ vars.D1_DAILY_WRITE_BUDGET || '80000' }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-3.5-flash-lite' }}
+        run: npx tsx jobs/longform.ts script
+
+      # Kokoro-82M (Apache-2.0) through kokoro-onnx (MIT), both pinned.
+      - name: Voice model (cache)
+        if: steps.topic.outputs.go == 'true'
+        uses: actions/cache@v6
+        with:
+          path: .data/kokoro
+          key: kokoro-v1.0-onnx-1
+      - name: Voice model (download and check)
+        if: steps.topic.outputs.go == 'true'
+        run: |
+          mkdir -p .data/kokoro && cd .data/kokoro
+          printf '%s\n' \
+            'beb0d1848dee9a49da392cc3df26958d46cfa35d321edf434f52949153f0df3a  kokoro-v1.0.onnx' \
+            'bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d  voices-v1.0.bin' > SHA256SUMS
+          sha256sum --check --status SHA256SUMS 2> /dev/null && exit 0
+          for f in kokoro-v1.0.onnx voices-v1.0.bin; do
+            curl -fsSL --retry 3 -o "$f" "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/$f"
+          done
+          sha256sum --check SHA256SUMS
+      - name: Voiceover
+        if: steps.topic.outputs.go == 'true'
+        timeout-minutes: 50
+        run: |
+          mkdir -p "$LONGFORM_DIR/voice"
+          docker run --rm -v "$PWD/jobs/longform:/app:ro" -v "$PWD/.data/kokoro:/models:ro" \
+            -v "$PWD/$LONGFORM_DIR/voice.json:/in.json:ro" -v "$PWD/$LONGFORM_DIR/voice:/out" \
+            python:3.13-slim@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f \
+            sh -c 'pip install -q --root-user-action=ignore --require-hashes -r /app/requirements.txt && python /app/voice.py /in.json /out /models'
+
+      - name: Render
+        if: steps.topic.outputs.go == 'true'
+        timeout-minutes: 60
+        run: npx tsx jobs/longform.ts render
+      - name: Upload (as the mode allows)
+        if: steps.topic.outputs.go == 'true'
+        timeout-minutes: 40
+        env:
+          GITHUB_TOKEN: ${{ secrets.GH_PAT || github.token }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          D1_DATABASE_ID: ${{ secrets.D1_DATABASE_ID }}
+          D1_DAILY_WRITE_BUDGET: ${{ vars.D1_DAILY_WRITE_BUDGET || '80000' }}
+          BUFFER_API_KEY: ${{ secrets.BUFFER_API_KEY }}
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+        run: npx tsx jobs/longform.ts publish
+
+      - name: Mark the video as failed
+        if: failure() || cancelled()
+        env:
+          GITHUB_TOKEN: ${{ secrets.GH_PAT || github.token }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          D1_DATABASE_ID: ${{ secrets.D1_DATABASE_ID }}
+          D1_DAILY_WRITE_BUDGET: ${{ vars.D1_DAILY_WRITE_BUDGET || '80000' }}
+        run: npx tsx jobs/longform.ts fail
+
+      # Text only, by exact name. Never add the video, teaser, thumbnail, voice or pictures.
+      - name: Keep script and captions
+        if: always() && steps.topic.outputs.go == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: longform-text
+          path: |
+            .data/longform/script.json
+            .data/longform/captions.srt
+            .data/longform/description.txt
+            .data/longform/report.md
+          if-no-files-found: ignore
+          include-hidden-files: true
+          retention-days: 14
+      - name: Report a failed follow-up
+        if: steps.follow.outcome == 'failure'
+        run: |
+          echo "The follow-up of an uploaded video or teaser failed, see that step."
+          exit 1

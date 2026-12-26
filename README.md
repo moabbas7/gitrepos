@@ -61,6 +61,7 @@ Everything runs on free tiers that don't need a credit card: **Cloudflare Worker
 | `social` | 3 h and 1.5 h before each carousel post (Worker, UK time) | Generate the next Instagram carousel, schedule it in Buffer, re-check queued posts (see "Instagram carousels") | ~10 |
 | `extras` | hourly 08:00–20:00 UK, and 30 min after a live launch post or Story (Worker) | Prepare the 12:00 promo Story, check for big AI launches, read live posts back from Buffer (see "Launch posts and promo Story") | ~10 |
 | `learn` | daily 02:00 UK (Worker) | Read post metrics from Buffer, score the posts, adjust the daily theme and hook weights, write the `insights` and `brief` sheets (see "Auto-learn loop"); before that, read the competitors (see "Competitors") | ~360 |
+| `longform` | Saturday 10:00 UK, retries until Sunday 14:00, follow-up on Sunday (Worker) | Render the weekly YouTube video, upload it as the mode allows, post its teaser (see "Long-form YouTube") | ~20 on those days |
 | `channels` | by hand only | Draft test for TikTok and YouTube (see "TikTok and YouTube") | ~2 |
 | `digests` | daily, after summaries | Weekly digest for the last full ISO week, monthly for the last full month, if missing and fully covered by tracking. Gemini intro, template fallback | ≤2 |
 
@@ -384,6 +385,37 @@ Steps of `learn.yml` before the learning step, code `lib/competitors/`, job `job
 - **`/health`** has a `competitors` section: last read, method, posts read, blocked or not. An account that couldn't be read is also in `alerts`.
 - **Once a day** also holds for runs by hand: a second run the same day reads nothing again. A dry run does read, but stores nothing, so a real run afterwards reads once more.
 
+### Long-form YouTube
+
+Workflow `longform.yml`, job `jobs/longform.ts`, code `lib/longform/`, tables `longform_*`. One narrated 10–12 minute video a week, public on Sunday 17:00 UK. It shares no concurrency group, journal or table with the other jobs, so a failure stays here.
+
+**Mode** (`config/longform.json`, changed by hand only):
+
+| Mode | YouTube | Teaser and `/latest` |
+|---|---|---|
+| `dry-run` (default) | nothing; the full render is checked, then discarded with the runner | no |
+| `private` | private video, no publish time | no |
+| `live` | private with a publish time, Sunday 17:00 UK | yes, once YouTube says it is public |
+
+The Actions page offers `dry-run` and `private` for tests; it can't make a run live. Each mode keeps its own history, so tests don't use up topics or repos.
+
+1. **Topic:** free alternatives to paid apps, best open-source X, trending this week, then our carousel themes. Least recently used first, never last week's; no repo again within 60 days. Same content filter, spam guard and theme rules as the carousels, checked again right before the upload.
+2. **Prices:** `config/longform-prices.json` lists official pricing pages. An amount counts only if plan, dollars and "per month" stand together on the page, read in the last 7 days; it is stored with quote, URL and date (`longform_prices`). A total needs 3 of them.
+3. **Script:** Gemini, one call per chapter. Each line needs a word-for-word quote from the README, metadata or price. 1,500–1,800 words, or the run fails and is retried.
+4. **Voice:** [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) (Apache-2.0), voice `af_heart`, in a container without secrets.
+5. **Video:** cards from `next/og`, screenshots of the public GitHub pages (logged out), assembled with ffmpeg.
+6. **Upload:** the row in `longform_videos` is marked before the upload starts. If the answer is lost it is never sent again; the video is looked up by its own tag.
+7. **Teaser:** Instagram and TikTok at 17:30, through Buffer. Later (19:00 at most) if another post is within 30 minutes; other posts are only read. Not posted if the video isn't public.
+
+- **Captions:** our two YouTube permissions don't include them. Each run keeps `captions.srt` as an artifact; add it in YouTube Studio → Subtitles.
+- **Stopping a scheduled video:** only in YouTube Studio. The permissions don't allow changing or deleting one.
+- **Thumbnail:** needs a phone-verified channel (<https://www.youtube.com/verify>). Without it the video is still uploaded and `/health` says so.
+- **Altered-content flag:** `false`. YouTube asks for it on realistic fakes of people, places or events. The description says the narration is an AI voice.
+- **Artifacts of a public repo are public:** only the script, captions, description and report are kept, never video, sound or pictures.
+- **`/health`** has a `longform` section. Alerts: no video by Sunday 14:00, unclear upload, forced private, not public, thumbnail, teaser. A dry run raises none.
+
+**Setup (once):** in Google Cloud enable *YouTube Data API v3* and create an OAuth client of type **Desktop app**. Put its id and secret in `.env.local`, then run `npm run youtube:auth`. It opens Chrome, checks that the channel is ours, saves the refresh token to `.env.local` and copies the three values one at a time (`npm run youtube:auth -- --copy` only copies).
+
 ### Buffer setup (one time)
 
 1. **Connect @gitrepos.si in Buffer.** It must be an Instagram **Business or Creator** account, so Buffer publishes automatically. Personal profiles only get reminders.
@@ -481,6 +513,7 @@ In the repo, go to **Settings → Secrets and variables → Actions**.
 | `GH_PAT` | optional, from step 3. The name can't start with `GITHUB_` |
 | `GEMINI_API_KEY` | optional, from step 4 (summaries, digest intros, carousel copy, competitor notes) |
 | `BUFFER_API_KEY` | for Instagram carousels (see "Buffer setup") |
+| `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `YOUTUBE_REFRESH_TOKEN` | for the weekly video, from `npm run youtube:auth` (see "Long-form YouTube") |
 | `CF_ANALYTICS_TOKEN` | optional, `/latest` visits in the learning report (see "Auto-learn loop") |
 
 The site URL isn't a variable: it's `SITE_URL` in `lib/site.ts`. A leftover `NEXT_PUBLIC_SITE_URL` variable is ignored by the workflows and can be deleted.
@@ -571,6 +604,7 @@ The tests cover:
 - the domain: redirect Worker (path, query, 301), one canonical host across `lib/site.ts`, both wrangler configs and the cron Worker, and the preflight zone-permission probe
 - the auto-learn loop: scoring, age and median normalisation, missing metrics, the 3-post minimum, the caps, the 70/30 pick, the switch, the insight and brief text, and the Excel sheets (nothing else in the workbook changes, retries, backups)
 - competitors: the reader on saved pages with invented posts (never live Instagram), no login code, once a day, `robots.txt`, the medians, what Gemini may add, 90 days, dry run, and that a failure leaves the learning run unchanged
+- the long-form video: topic rotation, price rules, script length and quotes, captions, the YouTube payload, the mode gate, UK times, uploads and teasers against fake servers (never twice), the Worker's part, and a few-second render with real ffmpeg (skipped where ffmpeg is missing; `longform.yml` runs it before each render)
 - the schedule: slots, catch-up, no double dispatch, the data-branch queue rule, priority, stale re-dispatch, and the backup-cron gate
 - the schema and seed, loaded into the real migrations on `node:sqlite`
 - page selection and stable pages (priority, pins, budget, retirement, prune protection, first publication)
@@ -615,7 +649,7 @@ jobs/                 pipeline jobs (tsx) and jobs/lib shared logic
 migrations/           D1 schema
 scripts/              seed, build snapshot, emit static artifacts, asset-limit check
 tests/                vitest
-.github/workflows/    hourly, metadata, daily, ci, keepalive, hide-repo
+.github/workflows/    hourly, metadata, daily, ci, keepalive, hide-repo, longform, …
 cron/                 gitrepos-cron Worker (schedule dispatcher) + the backup-cron gate
 redirect/             "gitrepos" Worker: 301s gitrepos.gitrepos.workers.dev and www to gitrepos.dpdns.org
 DESIGN.md             design system (colours from brand/logo.png)
