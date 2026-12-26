@@ -6,6 +6,9 @@ import { claimVideo, updateVideo } from "@/lib/longform/store";
 import worker, { tick, type Env } from "../cron/src/index";
 import { LONGFORM, longformAlerts, longformDecision, longformHealth, newAlerts, type LongformRow, type LongformTeaserRow, type RunInfo } from "../cron/src/plan";
 
+// The real file with a fixed mode, so these tests don't depend on the mode it is set to.
+vi.mock("@/config/longform.json", async (original) => ({ default: { ...(await original<{ default: object }>()).default, mode: "private" } }));
+
 const run = (at: string, o: Partial<RunInfo> = {}): RunInfo => ({ id: 1, workflow: "longform.yml", status: "completed", conclusion: "success", createdAt: at, event: "workflow_dispatch", ...o });
 const row = (o: Partial<LongformRow> = {}): LongformRow => ({
   id: "longform-2027-01-03", mode: "live", week: "2027-01-03", publish_at: "2027-01-03T17:00:00.000Z", status: "UPLOADED", variant: "best-agents", title: "T", youtube_id: "abcdefghijk", privacy: "private", processing: "succeeded", duration_sec: 630, thumbnail: "set", problem: null, note: null, attempts: 1, updated_at: "2027-01-02T11:00:00.000Z", ...o,
@@ -130,12 +133,12 @@ describe("the Worker on the real schema", () => {
     await tick(t.env, now);
     expect(t.dispatched.filter((w) => w === "longform.yml")).toHaveLength(1);
     expect(t.dispatched).toContain("extras.yml");
-    const key = { id: "longform-2027-01-03", mode: CONFIG.mode, week: "2027-01-03", publishAt: new Date("2027-01-03T17:00:00Z") };
+    const key = { id: "longform-2027-01-03", mode: "private" as const, week: "2027-01-03", publishAt: new Date("2027-01-03T17:00:00Z") };
     await claimVideo(t.db, key, now);
     await updateVideo(t.db, key, { status: "RENDERED" }, now);
     const h = (await (await worker.fetch!(new Request("https://w/health") as never, t.env)).json()) as { workflows: string[]; longform: { mode: string; videos: { status: string }[] } };
     expect(h.workflows).toContain("longform.yml");
-    expect(h.longform).toMatchObject({ mode: CONFIG.mode, videos: [{ status: "RENDERED" }] });
+    expect(h.longform).toMatchObject({ mode: "private", videos: [{ status: "RENDERED" }] });
   });
   it("a missing table never stops the other workflows", async () => {
     const now = new Date("2027-01-02T10:00:00Z");

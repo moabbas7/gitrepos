@@ -1,6 +1,6 @@
 {
   "$comment": "Weekly long-form YouTube video (longform.yml, jobs/longform.ts, lib/longform; README, \"Long-form YouTube\"). mode: dry-run (renders and reports, uploads nothing) | private (uploads a private video to check in YouTube Studio) | live (public at the publish time, then the teaser). Only Mir changes mode. Times are UK local. voice: a Kokoro voice (af_heart, bf_emma, am_michael ...). The YouTube handle comes from config/channels.json. pronounce: written form -> how the voice should say it.",
-  "mode": "dry-run",
+  "mode": "live",
   "voice": "af_heart",
   "publish": { "weekday": "Sun", "time": "17:00" },
   "teaser": { "time": "17:30", "latest": "19:00", "gapMinutes": 30 },

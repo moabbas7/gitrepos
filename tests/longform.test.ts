@@ -21,8 +21,9 @@ import { AT, evenTimings, facts, fakeAsk, makeScript, price, SUNDAY, variant } f
 const DAY = 86_400_000;
 
 describe("config and mode gate", () => {
-  it("the committed config is valid and still a dry run", () => {
-    expect(parseLongformConfig(longformJson).mode).toBe("dry-run");
+  it("the committed config is valid, and so is each mode", () => {
+    expect(() => parseLongformConfig(longformJson)).not.toThrow();
+    for (const mode of ["dry-run", "private", "live"] as const) expect(parseLongformConfig({ ...longformJson, mode }).mode).toBe(mode);
   });
   it("rejects unknown modes and videos over YouTube's 15 minutes", () => {
     expect(() => parseLongformConfig({ ...longformJson, mode: "public" })).toThrow(/mode/);
