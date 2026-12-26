@@ -49,15 +49,18 @@ export interface Gate {
   uploads: boolean;
   /** May it give the video a publish time, send the teaser and rebuild /latest? */
   publishes: boolean;
+  /** Only the cold open, intro and first chapter, as a private video. */
+  sample?: true;
 }
 
 /**
- * The mode of a run. A run started by hand may choose dry-run or private; live only ever comes from
- * the config file.
+ * The mode of a run. A run started by hand may choose dry-run, private or sample (a short private
+ * video); live only ever comes from the config file.
  */
 export function modeGate(configured: LongMode, input: string | undefined): Gate {
   const wanted = (input ?? "").trim() || "config";
-  if (wanted !== "config" && wanted !== "dry-run" && wanted !== "private") throw new Error(`a run can be started as config, dry-run or private, not "${wanted}" (live is only set in config/longform.json)`);
+  if (wanted !== "config" && wanted !== "dry-run" && wanted !== "private" && wanted !== "sample") throw new Error(`a run can be started as config, dry-run, private or sample, not "${wanted}" (live is only set in config/longform.json)`);
+  if (wanted === "sample") return { mode: "private", uploads: true, publishes: false, sample: true };
   const mode = wanted === "config" ? configured : wanted;
   return { mode, uploads: mode !== "dry-run", publishes: mode === "live" };
 }

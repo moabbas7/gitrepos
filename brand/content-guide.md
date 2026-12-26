@@ -136,7 +136,9 @@ One narrated video a week on YouTube, 10–12 minutes, Sunday 17:00 UK. Rules in
 - **Topics:** free alternatives to paid apps, best open-source X, trending this week, our daily themes (§6). Never launches or news. Never last week's format; no repo twice in 60 days. §5 applies, and §6 for theme videos: a hacking video says, shows and writes the disclaimer.
 - **Facts only from the source (must):** every line is backed by a word-for-word quote from the README, GitHub's data or a stored pricing page.
 - **Money (must):** only prices read from the paid tool's own pricing page in the last 7 days, always with plan name and source. No total with fewer than 3. "Saved" means one person's monthly price × 12.
-- **Structure:** hook · one chapter per repo (what it does, who it's for, how to try it) · recap · call to action with `gitrepos.dpdns.org` and `gitrepos.dpdns.org/promote`.
-- **Look:** black, white and the brand gradient, as on the slides. Real screenshots only; no logos of paid tools.
+- **Hook (must):** the strongest checked claim comes first and is on screen within 3 seconds. No greeting, no channel intro, no "in this video". First tool after 20 seconds at most. The claim counts only tools whose price we checked.
+- **Structure:** claim · how they were picked · one chapter per repo (the problem it solves, what it does, who it's for, how to try it) · one re-hook halfway, true by GitHub's numbers · recap · call to action with `gitrepos.dpdns.org` and `gitrepos.dpdns.org/promote`.
+- **Presenter:** our cat, drawn in the brand colours only, with the orbit ring from the logo. Large in the opening, chapter starts and outro, small in the corner otherwise. It is its own character: never GitHub's Octocat or a copy of it.
+- **Look:** black, white and the brand gradient, as on the slides. Something changes every 3–6 seconds. Highlights only on the README text that backs the line. Real screenshots only; no logos of paid tools.
 - **Voice:** Kokoro `af_heart`. The description always says the narration is an AI voice.
 - **Teaser:** 30–45 s, vertical, hook + top 3, on Instagram (LINK line) and TikTok ("All links" line) only, never as a YouTube Short.

@@ -9,6 +9,9 @@ name: longform (weekly YouTube video)
 # Manual test: Actions -> longform -> Run workflow.
 #   dry-run: renders everything, uploads nothing; the summary shows the script and the checks.
 #   private: uploads a private video to look at in YouTube Studio. Never public, no teaser.
+#   sample:  cold open, intro and first chapter only (about 90 s), uploaded as a private video.
+#            Shows this week's script again; tick "again" for a new topic. Best on a weekday: on the
+#            weekend it can delay the weekly render, as any run does.
 #   config:  what the Worker does now: follow-up, and in the weekend hours the weekly video.
 #
 # The repo is public, so artifacts are too: only text (script, captions, report) is ever uploaded as one.
@@ -16,12 +19,12 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "dry-run: render only. private: upload a private test video. config: as scheduled"
+        description: "sample: private video of the first 90 seconds. dry-run: render only. private: whole private test video. config: as scheduled"
         type: choice
-        options: [config, dry-run, private]
+        options: [config, sample, dry-run, private]
         default: config
       again:
-        description: "private: make another test although this week already has one"
+        description: "private: another test although this week has one. sample: new topic and script"
         type: boolean
         default: false
 
@@ -95,6 +98,16 @@ jobs:
       - name: Install ffmpeg
         if: steps.topic.outputs.go == 'true'
         run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg
+      - name: Browser for the render (cache)
+        if: steps.topic.outputs.go == 'true'
+        uses: actions/cache@v6
+        with:
+          path: node_modules/.remotion
+          key: remotion-browser-${{ hashFiles('node_modules/@remotion/renderer/package.json') }}
+      - name: Browser for the render
+        if: steps.topic.outputs.go == 'true'
+        timeout-minutes: 10
+        run: npx tsx jobs/longform.ts browser
       - name: Test the render with a tiny fixture
         if: steps.topic.outputs.go == 'true'
         run: npx vitest run tests/longform-render.test.ts
@@ -144,9 +157,32 @@ jobs:
             python:3.13-slim@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f \
             sh -c 'pip install -q --root-user-action=ignore --require-hashes -r /app/requirements.txt && python /app/voice.py /in.json /out /models'
 
+      # Rhubarb Lip Sync (MIT), pinned.
+      - name: Lip sync program (cache)
+        if: steps.topic.outputs.go == 'true'
+        uses: actions/cache@v6
+        with:
+          path: .data/rhubarb
+          key: rhubarb-1.14.0-1
+      - name: Lip sync program (download and check)
+        if: steps.topic.outputs.go == 'true'
+        run: |
+          mkdir -p .data/rhubarb && cd .data/rhubarb
+          sum='a9a9074862cff47b2d59b8bf399a678a3b0b74f9452ad6ad94cb292913dd8667  rhubarb.zip'
+          echo "$sum" | sha256sum --check --status 2> /dev/null \
+            || curl -fsSL --retry 3 -o rhubarb.zip https://github.com/DanielSWolf/rhubarb-lip-sync/releases/download/v1.14.0/Rhubarb-Lip-Sync-1.14.0-Linux.zip
+          echo "$sum" | sha256sum --check
+          unzip -q -o rhubarb.zip
+      - name: Lip sync
+        if: steps.topic.outputs.go == 'true'
+        timeout-minutes: 30
+        env:
+          RHUBARB: .data/rhubarb/Rhubarb-Lip-Sync-1.14.0-Linux/rhubarb
+        run: npx tsx jobs/longform.ts lipsync
+
       - name: Render
         if: steps.topic.outputs.go == 'true'
-        timeout-minutes: 60
+        timeout-minutes: 75
         run: npx tsx jobs/longform.ts render
       - name: Upload (as the mode allows)
         if: steps.topic.outputs.go == 'true'

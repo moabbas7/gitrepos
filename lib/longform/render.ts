@@ -1,13 +1,13 @@
 /**
- * ffmpeg assembly. Every scene becomes its own clip (picture with a slow zoom, overlay, moving
- * progress bar, fades), all encoded the same way, so joining them is a plain copy. Needs ffmpeg and
- * ffprobe on the PATH; the arguments are built by pure functions (tested).
+ * Render settings and ffmpeg. Remotion draws the video in parts, all encoded the same way, so joining
+ * them is a plain copy; ffmpeg adds the levelled voice and checks the result. Needs ffmpeg and ffprobe
+ * on the PATH; the arguments are built by pure functions (tested).
  */
 import { execFile } from "node:child_process";
 import { writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 import { promisify } from "node:util";
-import { FPS, type Scene } from "./timeline";
+import { FPS } from "./fps";
 
 const run = promisify(execFile);
 const tool = async (cmd: "ffmpeg" | "ffprobe", args: string[]) => {
@@ -19,38 +19,46 @@ const tool = async (cmd: "ffmpeg" | "ffprobe", args: string[]) => {
   }
 };
 
-export interface Clip {
-  /** Pictures on disk. */
-  card: string;
-  overlay: string | null;
-  bar: string;
-  /** Frames, within the whole video. */
-  from: number;
-  to: number;
-  total: number;
-  fadeIn: boolean;
-  fadeOut: boolean;
-  /** Zoom towards the picture (screenshots) or barely (text). */
-  zoom: number;
-  out: string;
-}
-
-const FADE = 0.3;
 const ENCODE = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-r", String(FPS), "-g", String(FPS * 2), "-video_track_timescale", "15360", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"];
 
-/** Twice the size before zooming: zoompan moves in whole pixels, which would jitter at 1×. */
-export function clipArgs(c: Clip, size: { width: number; height: number }): string[] {
-  const n = c.to - c.from;
-  const { width: W, height: H } = size;
-  const len = n / FPS;
-  const steps = [
-    `[0:v]scale=${W * 2}:${H * 2}:flags=bicubic,zoompan=z='1+${c.zoom}*on/${n}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${n}:s=${W}x${H}:fps=${FPS}[z]`,
-    ...(c.overlay ? ["[z][2:v]overlay=0:0:shortest=0[o]"] : []),
-    `${c.overlay ? "[o]" : "[z]"}[1:v]overlay=x='-w+w*(${c.from}+n)/${c.total}':y=H-h:eval=frame:shortest=0[p]`,
-    `[p]${[...(c.fadeIn && c.from > 0 ? [`fade=t=in:st=0:d=${FADE}`] : []), ...(c.fadeOut && len > 2 * FADE ? [`fade=t=out:st=${(len - FADE).toFixed(3)}:d=${FADE}`] : []), "format=yuv420p"].join(",")}[v]`,
-  ];
-  return ["-hide_banner", "-loglevel", "error", "-y", "-i", c.card, "-i", c.bar, ...(c.overlay ? ["-i", c.overlay] : []), "-filter_complex", steps.join(";"), "-map", "[v]", "-frames:v", String(n), ...ENCODE, "-threads", "2", c.out];
+/** The whole render should be done in this time on the workflow's runner (4 vCPU, no GPU). */
+export const RENDER_BUDGET_MIN = 45;
+
+/** One part of the video: Remotion draws it without sound, so parts can be joined without encoding again. */
+export interface Chunk {
+  /** Frame numbers; `to` is not included. */
+  from: number;
+  to: number;
+  /** Tool segments may be drawn at half the frame rate when time is short. */
+  tool: boolean;
 }
+
+/** Remotion's settings. No licence key: free for an individual, and without one nothing is reported to Remotion. */
+export const chunkOptions = (c: Chunk, half: boolean, concurrency = 4) =>
+  ({
+    codec: "h264",
+    muted: true,
+    frameRange: [c.from, c.to - 1] as [number, number],
+    ...(half ? { everyNthFrame: 2 } : {}),
+    crf: half ? 14 : 20,
+    x264Preset: "veryfast",
+    pixelFormat: "yuv420p",
+    colorSpace: "bt709",
+    imageFormat: "jpeg",
+    jpegQuality: 90,
+    concurrency,
+    timeoutInMilliseconds: 60_000,
+    logLevel: "error",
+  }) as const;
+
+/** Every picture of a half-rate part twice, with the exact number of frames. */
+export const doubleArgs = (src: string, n: number, out: string): string[] => ["-hide_banner", "-loglevel", "error", "-y", "-i", src, "-vf", `fps=${FPS},tpad=stop_mode=clone:stop=2`, "-frames:v", String(n), ...ENCODE, "-an", out];
+
+/** Minutes the render takes in all at the speed so far. */
+export const projectedMinutes = (seconds: number, done: number, left: number): number => (done ? (seconds + (left * seconds) / done) / 60 : 0);
+
+/** Short of time? Only judged after 10 seconds of video, the start is slower than the rest. */
+export const needsHalf = (seconds: number, done: number, left: number): boolean => done >= 10 * FPS && projectedMinutes(seconds, done, left) > RENDER_BUDGET_MIN;
 
 /** Voice levelled to -14 LUFS, YouTube's own playback level. */
 export const joinArgs = (list: string, wav: string, out: string): string[] => [
@@ -76,12 +84,13 @@ export async function pool<T>(jobs: readonly (() => Promise<T>)[], n: number): P
   return out;
 }
 
-export async function assemble(clips: readonly Clip[], size: { width: number; height: number }, wav: string, dir: string, out: string, parallel = 3): Promise<void> {
-  await pool(clips.map((c) => () => tool("ffmpeg", clipArgs(c, size))), parallel);
-  const list = join(dir, `${size.width}x${size.height}.txt`);
-  writeFileSync(list, concatList(clips.map((c) => c.out)));
+/** Joins the parts and adds the voice. */
+export async function joinParts(parts: readonly string[], wav: string, list: string, out: string): Promise<void> {
+  writeFileSync(list, concatList(parts));
   await tool("ffmpeg", joinArgs(list, wav, out));
 }
+
+export const double = (src: string, n: number, out: string) => tool("ffmpeg", doubleArgs(src, n, out));
 
 export interface Probe {
   width: number;
@@ -116,5 +125,3 @@ export function probeErrors(p: Probe, want: { width: number; height: number; sec
   if (p.bytes > want.maxBytes) e.push(`it is ${Math.round(p.bytes / 1e6)} MB (at most ${Math.round(want.maxBytes / 1e6)} MB)`);
   return e;
 }
-
-export const zoomFor = (sc: Pick<Scene, "card">) => (sc.card.kind === "shot" ? 0.05 : 0.02);

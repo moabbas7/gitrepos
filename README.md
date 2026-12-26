@@ -395,21 +395,25 @@ Workflow `longform.yml`, job `jobs/longform.ts`, code `lib/longform/`, tables `l
 |---|---|---|
 | `dry-run` (default) | nothing; the full render is checked, then discarded with the runner | no |
 | `private` | private video, no publish time | no |
+| `sample` (Actions page only) | private video "Sample: …" of the cold open, intro and first chapter, about 90 seconds | no |
 | `live` | private with a publish time, Sunday 17:00 UK | yes, once YouTube says it is public |
 
-The Actions page offers `dry-run` and `private` for tests; it can't make a run live. Each mode keeps its own history, so tests don't use up topics or repos.
+The Actions page offers `sample`, `dry-run` and `private` for tests; it can't make a run live. Each mode keeps its own history, so tests don't use up topics or repos.
+
+**Sample:** to judge a change of the look, run `sample`. It shows this week's newest script again, so only the pictures differ; tick "again" for a new topic. The summary gives the render speed and the time a 12-minute video would take. Better on a weekday: any run in the weekend window can delay the weekly render by up to 2 hours.
 
 1. **Topic:** free alternatives to paid apps, best open-source X, trending this week, then our carousel themes. Least recently used first, never last week's; no repo again within 60 days. Same content filter, spam guard and theme rules as the carousels, checked again right before the upload.
 2. **Prices:** `config/longform-prices.json` lists official pricing pages. An amount counts only if the exact plan, dollars and "per month" stand together on the page, read in the last 7 days, and it is inside the tool's `usdMonth` range (after a real price change, edit the range). Enterprise, add-on, compliance and usage prices are refused. The monthly-billed price is preferred; one billed yearly is labelled "billed annually"; it is stored with quote, URL and date (`longform_prices`). A total needs 3 of them.
-3. **Script:** Gemini, one call per chapter. Each line needs a word-for-word quote from the README, metadata or price. 1,500–1,800 words, or the run fails and is retried.
-4. **Voice:** [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) (Apache-2.0), voice `af_heart`, in a container without secrets.
-5. **Video:** cards from `next/og`, screenshots of the public GitHub pages (logged out), assembled with ffmpeg.
+3. **Script:** Gemini, one call per chapter. Each line needs a word-for-word quote from the README, metadata or price. 1,500–1,800 words, or the run fails and is retried. `hookErrors` checks the hook: the claim first (from checked numbers only), no greeting or "in this video", each chapter opens with the problem it solves, one re-hook halfway. After the voice: claim at most 5.5 s, intro 10–20 s.
+4. **Voice:** [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) (Apache-2.0), voice `af_heart`, in a container without secrets. It only gives line times; word times for the captions are estimated and set to the pauses in the sound.
+5. **Video:** [Remotion](https://remotion.dev) draws `lib/longform/motion/` in a headless browser, part by part; ffmpeg joins the parts with the levelled voice. The cat's mouth follows [Rhubarb Lip Sync](https://github.com/DanielSWolf/rhubarb-lip-sync) (MIT, pinned by checksum). Pictures are screenshots of the public GitHub pages (logged out). If the render would take over 45 minutes, the remaining tool parts are drawn at 15 frames a second and doubled; the summary says so.
 6. **Upload:** the row in `longform_videos` is marked before the upload starts. If the answer is lost it is never sent again; the video is looked up by its own tag.
 7. **Teaser:** Instagram and TikTok at 17:30, through Buffer. Later (19:00 at most) if another post is within 30 minutes; other posts are only read. Not posted if the video isn't public.
 
 - **Captions:** our two YouTube permissions don't include them. Each run keeps `captions.srt` as an artifact; add it in YouTube Studio → Subtitles.
 - **Stopping a scheduled video:** only in YouTube Studio. The permissions don't allow changing or deleting one.
 - **Thumbnail:** needs a phone-verified channel (<https://www.youtube.com/verify>). Without it the video is still uploaded and `/health` says so.
+- **Remotion licence:** free for individuals and companies of up to 3 people. Above that a paid licence is needed. No licence key is set.
 - **Altered-content flag:** `false`. YouTube asks for it on realistic fakes of people, places or events. The description says the narration is an AI voice.
 - **Artifacts of a public repo are public:** only the script, captions, description and report are kept, never video, sound or pictures.
 - **`/health`** has a `longform` section. Alerts: no video by Sunday 14:00, unclear upload, forced private, not public, thumbnail, teaser. A dry run raises none.
@@ -604,7 +608,7 @@ The tests cover:
 - the domain: redirect Worker (path, query, 301), one canonical host across `lib/site.ts`, both wrangler configs and the cron Worker, and the preflight zone-permission probe
 - the auto-learn loop: scoring, age and median normalisation, missing metrics, the 3-post minimum, the caps, the 70/30 pick, the switch, the insight and brief text, and the Excel sheets (nothing else in the workbook changes, retries, backups)
 - competitors: the reader on saved pages with invented posts (never live Instagram), no login code, once a day, `robots.txt`, the medians, what Gemini may add, 90 days, dry run, and that a failure leaves the learning run unchanged
-- the long-form video: topic rotation, price rules, script length and quotes, captions, the YouTube payload, the mode gate, UK times, uploads and teasers against fake servers (never twice), the Worker's part, and a few-second render with real ffmpeg (skipped where ffmpeg is missing; `longform.yml` runs it before each render)
+- the long-form video: topic rotation, price rules, script length and quotes, hook rules, intro length, captions, lip sync, render settings, samples, the YouTube payload, the mode gate, UK times, uploads and teasers against fake servers (never twice), the Worker's part, and a few-second render with real Remotion and ffmpeg (skipped where ffmpeg is missing; `longform.yml` runs it before each render)
 - the schedule: slots, catch-up, no double dispatch, the data-branch queue rule, priority, stale re-dispatch, and the backup-cron gate
 - the schema and seed, loaded into the real migrations on `node:sqlite`
 - page selection and stable pages (priority, pins, budget, retirement, prune protection, first publication)

@@ -1,5 +1,5 @@
 /**
- * The whole render on a tiny fixture: real cards, real ffmpeg, a few seconds long. Skipped where
+ * The whole render on a tiny fixture: real Remotion, real ffmpeg, a few seconds long. Skipped where
  * ffmpeg isn't installed; longform.yml runs it before every real render. The result (a few MB) stays
  * in the system's temp folder, or goes to LONGFORM_KEEP to look at.
  */
@@ -10,7 +10,10 @@ import { isAbsolute, join, relative } from "node:path";
 import sharp from "sharp";
 import { describe, expect, it } from "vitest";
 import { buildVideo } from "@/lib/longform/build";
-import { assemble, clipArgs, concatList, joinArgs, probe, probeErrors, type Clip, type Probe } from "@/lib/longform/render";
+import { chunkOptions, concatList, double, doubleArgs, joinArgs, joinParts, needsHalf, probe, probeErrors, projectedMinutes, RENDER_BUDGET_MIN, type Probe } from "@/lib/longform/render";
+import { LONGFORM } from "@/lib/longform/config";
+import type { Cue } from "@/lib/longform/lipsync";
+import { sizeOf } from "@/lib/longform/motion/props";
 import { evenTimings, facts, makeScript, price } from "./longform-fixture";
 
 const has = (c: string) => spawnSync(c, ["-version"], { stdio: "ignore" }).status === 0;
@@ -35,17 +38,19 @@ function tone(seconds: number): Buffer {
   return b;
 }
 
+const cuesFor = (seconds: number): Cue[] => [..."XABCDEFGH"].map((value, i) => ({ start: (seconds * i) / 9, end: (seconds * (i + 1)) / 9, value }));
+
 describe.skipIf(!has("ffmpeg") || !has("ffprobe"))("render (needs ffmpeg)", () => {
   it("makes a 1080p video, a vertical teaser and a thumbnail that pass the checks", { timeout: 240_000 }, async () => {
     const dir = process.env.LONGFORM_KEEP || mkdtempSync(join(tmpdir(), "longform-"));
     const tools = ["Notion", "Slack", "Figma"];
     const full = await makeScript("alternatives", Array.from({ length: 7 }, (_, i) => facts(i + 1, i < 3 ? { price: price(tools[i], 10 + 2 * i), replaces: { tool: tools[i], quote: `alternative to ${tools[i]}` } } : {})));
     expect(full.total).toBe((10 + 12 + 14) * 12);
-    // Intro, one chapter, recap and call to action: every kind of card.
+    // Intro, one chapter, recap and call to action: every kind of scene.
     const segs = [full.segments[0], full.segments[1], full.segments[8], full.segments[9]];
-    const script = { ...full, segments: segs.map((s) => ({ ...s, lines: s.kind === "chapter" ? [s.lines[0], ...s.lines.slice(-5)] : s.lines.slice(0, 3) })) };
-    const video = evenTimings(script.segments.flatMap((s) => s.lines).length, 0.6);
-    const teaser = evenTimings(script.teaser.length, 0.6);
+    const script = { ...full, segments: segs.map((s) => ({ ...s, lines: s.kind === "chapter" ? [...s.lines.slice(0, 4), ...s.lines.slice(-3)] : s.lines.slice(0, 2) })) };
+    const video = evenTimings(script.segments.flatMap((s) => s.lines).length, 0.5);
+    const teaser = evenTimings(script.teaser.length, 0.5);
     const voiceDir = join(dir, "voice");
     mkdirSync(voiceDir, { recursive: true });
     writeFileSync(join(voiceDir, "video.wav"), tone(video.total));
@@ -54,7 +59,21 @@ describe.skipIf(!has("ffmpeg") || !has("ffprobe"))("render (needs ffmpeg)", () =
     await sharp({ create: { width: 1600, height: 900, channels: 3, background: "#0d1117" } })
       .png()
       .toFile(shot);
-    const b = await buildVideo({ script, video, teaser, voiceDir, shots: full.repos.map((_, i) => (i < 2 ? [shot] : [])), avatars: {}, handle: "gitrepos_si", dir });
+    const readme = { file: shot, width: 886, height: 498, blocks: [{ x: 24, y: 200, w: 838, h: 48, text: full.segments[1].lines[2].quote! }] };
+    const b = await buildVideo({
+      script,
+      video: { timings: video, cues: cuesFor(video.total) },
+      teaser: { timings: teaser, cues: cuesFor(teaser.total) },
+      voiceDir,
+      shots: full.repos.map((_, i) => (i < 2 ? [shot] : [])),
+      readmes: full.repos.map((_, i) => (i ? null : readme)),
+      avatars: {},
+      pronounce: LONGFORM.pronounce,
+      handle: "gitrepos_si",
+      dir,
+      // Leaves room for the other tests that run now.
+      concurrency: 1,
+    });
     expect(b.video).toMatchObject({ width: 1920, height: 1080, fps: 30, audio: true });
     expect(b.teaser).toMatchObject({ width: 1080, height: 1920, fps: 30, audio: true });
     expect(await sharp(readFileSync(join(dir, "thumb.jpg"))).metadata()).toMatchObject({ width: 1280, height: 720, format: "jpeg" });
@@ -62,35 +81,44 @@ describe.skipIf(!has("ffmpeg") || !has("ffprobe"))("render (needs ffmpeg)", () =
   });
 
   // The job works in ".data/longform", a relative folder: ffmpeg looked for the clips inside it twice.
-  it("joins clips from a relative folder, and from any working directory", { timeout: 60_000 }, async () => {
+  it("doubles a half-rate part and joins parts from a relative folder, from any working directory", { timeout: 60_000 }, async () => {
     const root = mkdtempSync(join(tmpdir(), "longform-it's-"));
     const dir = relative(process.cwd(), root);
     expect(isAbsolute(dir)).toBe(false);
-    const size = { width: 320, height: 180 };
-    const png = (name: string, height: number) => sharp({ create: { width: 320, height, channels: 3, background: "#336699" } }).png().toFile(join(root, name));
-    await Promise.all([png("card.png", 180), png("bar.png", 8)]);
     writeFileSync(join(root, "v.wav"), tone(2));
-    const clips = [0, 1].map((i): Clip => ({ card: join(dir, "card.png"), overlay: null, bar: join(dir, "bar.png"), from: i * 30, to: (i + 1) * 30, total: 60, fadeIn: false, fadeOut: false, zoom: 0.02, out: join(dir, `v00${i}.mp4`) }));
-    await assemble(clips, size, join(dir, "v.wav"), dir, join(dir, "out.mp4"));
-    expect(await probe(join(root, "out.mp4"))).toMatchObject({ ...size, audio: true });
+    execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "testsrc=s=320x180:r=15:d=1", "-pix_fmt", "yuv420p", join(root, "half.mp4")]);
+    for (const n of ["a", "b"]) await double(join(dir, "half.mp4"), 30, join(dir, `${n}.mp4`));
+    await joinParts([join(dir, "a.mp4"), join(dir, "b.mp4")], join(dir, "v.wav"), join(dir, "list.txt"), join(dir, "out.mp4"));
+    const p = await probe(join(root, "out.mp4"));
+    expect(p).toMatchObject({ width: 320, height: 180, fps: 30, audio: true });
+    expect(p.seconds).toBeCloseTo(2, 0);
     // The same list again, with ffmpeg started somewhere else.
-    execFileSync("ffmpeg", joinArgs(join(root, "320x180.txt"), join(root, "v.wav"), join(root, "again.mp4")), { cwd: mkdtempSync(join(tmpdir(), "elsewhere-")) });
+    execFileSync("ffmpeg", joinArgs(join(root, "list.txt"), join(root, "v.wav"), join(root, "again.mp4")), { cwd: mkdtempSync(join(tmpdir(), "elsewhere-")) });
     expect((await probe(join(root, "again.mp4"))).seconds).toBeCloseTo(2, 0);
   });
 });
 
-describe("ffmpeg arguments", () => {
-  const clip = { card: "c.png", overlay: "o.png", bar: "b.png", from: 30, to: 90, total: 300, fadeIn: true, fadeOut: true, zoom: 0.05, out: "v.mp4" };
+describe("render settings", () => {
   const size = { width: 1920, height: 1080 };
-  it("one clip: exact frame count, overlay, progress from the clip's place in the video, fades", () => {
-    const a = clipArgs(clip, size).join(" ");
-    expect(a).toContain("-frames:v 60");
-    expect(a).toContain("d=60:s=1920x1080:fps=30");
-    expect(a).toContain("(30+n)/300");
-    expect(a).toContain("fade=t=in:st=0");
-    expect(a).toContain("fade=t=out:st=1.700");
+  it("parts: exact frames, no sound, encoded alike, no licence key", () => {
+    const o = chunkOptions({ from: 30, to: 90, tool: true }, false);
+    expect(o).toMatchObject({ codec: "h264", muted: true, frameRange: [30, 89], crf: 20, x264Preset: "veryfast", pixelFormat: "yuv420p", colorSpace: "bt709", imageFormat: "jpeg", concurrency: 4 });
+    expect(o).not.toHaveProperty("everyNthFrame");
+    expect(JSON.stringify(o)).not.toMatch(/licen[cs]e/i);
+    expect(sizeOf({ tall: false })).toEqual(size);
+    expect(sizeOf({ tall: true })).toEqual({ width: 1080, height: 1920 });
   });
-  it("the first frame of the video isn't black", () => expect(clipArgs({ ...clip, from: 0 }, size).join(" ")).not.toContain("fade=t=in"));
+  it("half the frame rate only when the render would take over 45 minutes", () => {
+    const all = 12 * 60 * 30;
+    expect(RENDER_BUDGET_MIN).toBe(45);
+    expect(projectedMinutes(100, 1000, all - 1000)).toBeCloseTo(36);
+    expect(needsHalf(100, 1000, all - 1000)).toBe(false);
+    expect(needsHalf(130, 1000, all - 1000)).toBe(true);
+    // Too early to tell.
+    expect(needsHalf(130, 200, all - 200)).toBe(false);
+    expect(chunkOptions({ from: 0, to: 60, tool: true }, true)).toMatchObject({ everyNthFrame: 2 });
+    expect(doubleArgs("a.mp4", 60, "b.mp4").join(" ")).toMatch(/fps=30.*-frames:v 60 .*-r 30 .*-video_track_timescale 15360/);
+  });
   it("joins without encoding the picture again and levels the voice", () => {
     const a = joinArgs("l.txt", "v.wav", "o.mp4").join(" ");
     expect(a).toContain("-c:v copy");

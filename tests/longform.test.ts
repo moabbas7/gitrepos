@@ -6,11 +6,11 @@ import { applyMigrations, sqliteDb } from "@/lib/db/sqlite";
 import { LONGFORM, modeGate, parseLongformConfig } from "@/lib/longform/config";
 import { chapterMarks, description, insertBody, tags, uploadTag } from "@/lib/longform/meta";
 import { findPrice, parseTools, replacedTool, savedPrices, TOOLS, usd, verified, yearlyTotal, type PaidTool } from "@/lib/longform/prices";
-import { about, narrationErrors, scriptErrors, scriptWords, speakable, titles, tryCommand, writeScript } from "@/lib/longform/script";
-import { claimVideo, getVideo, MAX_ATTEMPTS, pastVideos, publicVideosSince, savePrices, STALE_MS, updateVideo, type PastVideo } from "@/lib/longform/store";
+import { about, claimOf, fallbackProblem, hookErrors, narrationErrors, rehookOf, roughly, sampleScript, scriptErrors, scriptWords, speakable, titles, tryCommand, writeScript } from "@/lib/longform/script";
+import { claimVideo, getVideo, MAX_ATTEMPTS, pastVideos, publicVideosSince, sampleId, savePrices, STALE_MS, updateVideo, weekScripts, type PastVideo } from "@/lib/longform/store";
 import { teaserCaption } from "@/lib/longform/text";
 import { inRenderWindow, teaserSlot, weekFor } from "@/lib/longform/time";
-import { cues, scenes, srt, timingErrors, voiceInput } from "@/lib/longform/timeline";
+import { beats, blockFor, captionPages, cues, introErrors, lineWords, quietParts, srt, timingErrors, trackWords, voiceInput } from "@/lib/longform/timeline";
 import { recentRepoIds, variantOrder, VARIANTS } from "@/lib/longform/topics";
 import { buildLatest } from "@/lib/site-data/latest";
 import { themeFit } from "@/lib/social/themes";
@@ -35,16 +35,25 @@ describe("config and mode gate", () => {
     expect(modeGate("dry-run", "private")).toEqual({ mode: "private", uploads: true, publishes: false });
     expect(() => modeGate("dry-run", "live")).toThrow(/only set in config/);
   });
+  it("a sample is a private upload that never publishes, and can't be scheduled", () => {
+    for (const configured of ["dry-run", "private", "live"] as const) expect(modeGate(configured, "sample")).toEqual({ mode: "private", uploads: true, publishes: false, sample: true });
+    expect(modeGate("live", "private").sample).toBeUndefined();
+    expect(() => parseLongformConfig({ ...longformJson, mode: "sample" })).toThrow(/mode/);
+  });
   it("the workflow offers no live choice and keeps only text", () => {
     const y = readFileSync(".github/workflows/longform.yml", "utf8");
-    expect(y).toContain("options: [config, dry-run, private]");
+    expect(y).toContain("options: [config, sample, dry-run, private]");
     expect(y.slice(y.indexOf("upload-artifact"))).not.toMatch(/\.(mp4|jpg|png|wav)\b/);
     expect(y).toMatch(/concurrency:\n {2}group: longform\n/);
     // The steps that open other people's pages, run the voice or ffmpeg get no secret.
-    for (const name of ["Read pricing pages", "Voiceover", "Render", "Test the render"]) {
+    for (const name of ["Read pricing pages", "Voiceover", "Lip sync program (download", "Lip sync\n", "Browser for the render\n", "Render\n", "Test the render"]) {
       const step = y.slice(y.indexOf(`- name: ${name}`)).split("\n      - ")[0];
+      expect(step).toContain("run:");
       expect(step).not.toContain("secrets.");
     }
+    // The downloaded program is checked before it is unpacked.
+    expect(y).toMatch(/[0-9a-f]{64} {2}rhubarb\.zip/);
+    expect(y.lastIndexOf("sha256sum --check\n")).toBeLessThan(y.indexOf("unzip"));
   });
 });
 
@@ -289,7 +298,8 @@ describe("script", () => {
     expect(s.segments[0].lines.some((l) => l.text === s.disclaimer)).toBe(true);
     const t = evenTimings(s.segments.flatMap((x) => x.lines).length, 9);
     expect(description(s, t)).toContain(s.disclaimer!);
-    expect(scenes(s, t, s.repos.map(() => 1))[0].card).toEqual({ kind: "title", disclaimer: true });
+    expect(beats(s, t, []).some((b) => b.visual.kind === "disclaimer")).toBe(true);
+    expect(hookErrors(s)).toEqual([]);
     for (const c of ["instagram", "tiktok"] as const) expect(teaserCaption(s, c, "x")).toContain(s.disclaimer!);
   });
   it("titles fit YouTube for every topic and count", () => {
@@ -310,6 +320,106 @@ describe("script", () => {
   });
 });
 
+describe("hook", () => {
+  const bad = async (change: (s: Awaited<ReturnType<typeof makeScript>>) => void) => {
+    const s = structuredClone(await makeScript());
+    change(s);
+    return hookErrors(s).join("; ");
+  };
+  it("every topic passes, with an intro of claim, disclaimer if any, and how they were picked", async () => {
+    for (const v of VARIANTS) {
+      const s = await makeScript(v.id);
+      expect(hookErrors(s), v.id).toEqual([]);
+      expect(s.segments[0].lines.map((l) => l.show)).toEqual(["claim", ...(s.disclaimer ? ["disclaimer"] : []), "picked"]);
+      expect(s.segments[1].lines.slice(0, 2).map((l) => l.show)).toEqual(["problem", "chapter"]);
+    }
+  });
+  it("the claim: only priced tools next to an amount, everything rounded down", () => {
+    const repo = (over = {}) => ({ stars: 12_399, gained: 678, replaces: null, price: null, ...over });
+    const rs = Array.from({ length: 7 }, () => repo());
+    const of = (family: "alternatives" | "best" | "trending", total: number | null, repos = rs) => claimOf({ family, subject: "AI Agents", total, repos });
+    const paid = (tool: string) => repo({ price: price(tool, 12), replaces: { tool, quote: "" } });
+    expect(of("alternatives", 432, [...["Notion", "Slack", "Figma"].map(paid), ...rs.slice(3)])).toBe("These 3 free apps replace [[$432 a year]] of subscriptions");
+    expect(of("alternatives", null, [paid("Notion"), paid("Slack"), ...rs.slice(2)])).toBe("These 2 free apps want to replace [[apps you pay for]]");
+    expect(of("best", null)).toBe("These 7 AI Agents have [[about 86,000 stars]] on GitHub");
+    expect(of("trending", null)).toBe("These 7 repos gained [[about 4,700 stars]] this week");
+    expect(of("trending", null, rs.map((r) => ({ ...r, gained: 3 })))).toContain("on GitHub");
+    expect([roughly(99), roughly(214_980), roughly(1_990_000)]).toEqual(["99", "about 210,000", "about 1,900,000"]);
+  });
+  it("refuses another claim, or anything before it", async () => {
+    expect(await bad((s) => (s.claim = "These 7 apps have [[a million stars]] on GitHub"))).toContain("not what the data says");
+    expect(await bad((s) => s.segments[0].lines.reverse())).toContain("must open with its claim");
+  });
+  it.each(["Hello and thanks for stopping by.", "Welcome to the show.", "In this video you get a list.", "Today we look at a few tools."])("refuses filler: %s", async (text) => {
+    expect(await bad((s) => (s.segments[0].lines[1].text = text))).toContain("filler");
+    expect(await bad((s) => (s.segments[2].lines[0].text = text))).toContain("filler");
+  });
+  it("refuses a long intro, a late first tool, and a chapter without its hook", async () => {
+    expect(await bad((s) => s.segments[0].lines.push({ text: "word ".repeat(30), show: "picked" }))).toContain("the intro has");
+    expect(await bad((s) => s.segments.splice(1, 0, s.segments[8]))).toContain("must follow the intro");
+    expect(await bad((s) => s.segments[3].lines.shift())).toContain("chapter-3 must open with its hook");
+  });
+  it("one re-hook, halfway, to the later repo with the fewest stars", async () => {
+    expect(rehookOf([1, 2, 3, 4, 90, 50, 70].map((stars) => ({ stars })))).toMatchObject({ after: 3, target: 5, text: expect.stringContaining("Stay for number six:") });
+    expect(rehookOf([5, 5, 5].map((stars) => ({ stars })))).toMatchObject({ after: 1, target: 2 });
+    const s = await makeScript();
+    expect(s.segments[4].lines.at(-1)!.show).toBe("rehook");
+    expect(await bad((x) => void x.segments[4].lines.pop())).toContain("one re-hook");
+    expect(await bad((x) => (x.segments[4].lines.at(-1)!.text = "Stay for number five: it's the one most people miss."))).toContain("one re-hook");
+    expect(await bad((x) => (x.repos[6].stars = 5))).toContain("one re-hook");
+  });
+  it("Gemini's hook needs a quote and may not greet, name the project or an amount; else the checked words open", async () => {
+    const ask = (text: string, quote?: string): ReturnType<typeof fakeAsk> => {
+      const base = fakeAsk();
+      return async (sys, prompt) => {
+        const j = JSON.parse((await base(sys, prompt))!);
+        return JSON.stringify({ ...j, problem: { text, quote: quote ?? j.problem.quote } });
+      };
+    };
+    const first = async (a: ReturnType<typeof fakeAsk>) => (await writeScript({ variant: variant("best-agents"), repos: Array.from({ length: 7 }, (_, i) => facts(i + 1)), sunday: SUNDAY, now: AT }, LONGFORM, a)).segments[1].lines[0];
+    expect((await first(fakeAsk())).text).toBe("Small teams lose track of where everything is.");
+    const fallback = "Looking for a shared workspace for small teams?";
+    expect(await first(ask("Small teams lose track of things.", "not a quote from the text"))).toEqual({ text: fallback, show: "problem" });
+    for (const t of ["Hey, small teams lose track of things.", "Small teams pay $20 for a workspace.", "Small teams need tool-1 for their workspace.", "Too short."]) expect((await first(ask(t))).text, t).toBe(fallback);
+    expect(fallbackProblem("Open-source notes app")).toBe("Here's what you get: Open-source notes app.");
+  });
+  it("a script from before the hook rules is written again", async () => {
+    const old = structuredClone(await makeScript()) as Partial<Awaited<ReturnType<typeof makeScript>>>;
+    delete old.claim;
+    old.segments![0].lines = [{ text: "Seven open-source tools.", show: "title" }];
+    expect(scriptErrors(old as Awaited<ReturnType<typeof makeScript>>, LONGFORM, AT).join()).toContain("must open with its claim");
+  });
+});
+
+describe("sample", () => {
+  it("is the intro and the first chapter, private, with its own name", async () => {
+    const s = sampleScript(await makeScript());
+    expect(s.segments.map((x) => x.id)).toEqual(["intro", "chapter-1"]);
+    expect(s.title).toMatch(/^Sample: /);
+    expect(s.title.length).toBeLessThanOrEqual(100);
+    const { tracks } = voiceInput(s, LONGFORM, true);
+    expect(tracks.map((t) => t.name)).toEqual(["video"]);
+    expect(tracks[0].lines).toHaveLength(s.segments.flatMap((x) => x.lines).length);
+    const id = sampleId("longform-2027-01-03", 2);
+    const body = insertBody(s, evenTimings(tracks[0].lines.length, 7), { gate: modeGate("live", "sample"), publishAt: AT, tag: uploadTag(id, "private"), categoryId: "28" });
+    expect(body.status).toMatchObject({ privacyStatus: "private" });
+    expect(body.status.publishAt).toBeUndefined();
+    expect(body.snippet.tags).toContain("gitrepos-longform-2027-01-03-sample-2-private");
+  });
+  it("uses up no topic or repo, and finds the week's scripts", async () => {
+    const db = sqliteDb();
+    applyMigrations(db);
+    const set = { status: "UPLOADED", family: "best", variant: "best-agents", script: "{}", repos: '[{"id":7,"fullName":"a/b"}]' } as const;
+    for (const id of ["longform-2027-01-03", sampleId("longform-2027-01-03", 1)]) {
+      await claimVideo(db, { id, mode: "private", week: SUNDAY, publishAt: AT }, AT);
+      await updateVideo(db, { id, mode: "private" }, set, AT);
+    }
+    expect(await pastVideos(db, "private", "x")).toHaveLength(1);
+    expect(await weekScripts(db, SUNDAY)).toHaveLength(2);
+    expect(await weekScripts(db, "2027-01-10")).toEqual([]);
+  });
+});
+
 describe("timeline", () => {
   it("voice input covers every line; a wrong length is refused", async () => {
     const s = await makeScript();
@@ -320,14 +430,83 @@ describe("timeline", () => {
     expect(timingErrors(evenTimings(video.lines.length, 660 / video.lines.length), video)).toEqual([]);
     expect(timingErrors(evenTimings(video.lines.length, 5), video).join()).toContain("allowed");
   });
-  it("scenes follow each other without a gap from the first frame to the last", async () => {
+  it("beats follow each other without a gap, and none is longer than 6 s", async () => {
     const s = await makeScript();
-    const t = evenTimings(s.segments.flatMap((x) => x.lines).length, 8.37);
-    const list = scenes(s, t, s.repos.map((_, i) => i % 3));
-    expect(list[0].from).toBe(0);
-    expect(list.at(-1)!.to).toBe(Math.round(t.total * 30));
-    expect(list.every((x, i) => x.to > x.from && (i === 0 || x.from === list[i - 1].to))).toBe(true);
-    expect(new Set(list.map((x) => x.card.kind))).toEqual(new Set(["title", "list", "chapter", "shot", "command", "stats", "recap", "cta"]));
+    const lines = s.segments.flatMap((x) => x.lines);
+    for (const sec of [2.1, 8.37, 13]) {
+      const t = evenTimings(lines.length, sec);
+      const list = beats(s, t, s.repos.map((_, i) => ({ shots: i % 3, blocks: [] })));
+      expect(list[0].from).toBe(0);
+      expect(list.at(-1)!.to).toBe(Math.round(t.total * 30));
+      expect(list.every((x, i) => x.to > x.from && (i === 0 || x.from === list[i - 1].to))).toBe(true);
+      // The claim is one picture that keeps moving; its own length is checked after the voice.
+      expect(Math.max(...list.filter((x) => x.visual.kind !== "claim").map((x) => x.to - x.from))).toBeLessThanOrEqual(180);
+      if (sec === 13) expect(Math.min(...list.map((x) => x.to - x.from))).toBeGreaterThanOrEqual(90);
+      expect(new Set(list.map((x) => x.visual.kind))).toEqual(new Set(["claim", "picked", "problem", "chapter", "shot", "point", "command", "stats", "rehook", "recap", "cta"]));
+    }
+  });
+  it("a price is counted, then set against the free tool; only with a price", async () => {
+    const s = await makeScript("alternatives", Array.from({ length: 7 }, (_, i) => facts(i + 1, i === 1 ? { replaces: { tool: "Notion", quote: "" }, price: price("Notion", 10) } : {})));
+    const list = beats(s, evenTimings(s.segments.flatMap((x) => x.lines).length, 8), []);
+    expect(list.filter((x) => x.visual.kind === "price" || x.visual.kind === "split").map((x) => x.visual)).toEqual([{ kind: "price", repo: 1 }, { kind: "split", repo: 1 }]);
+  });
+  it("shows the README block that holds the quote, and never a guess", async () => {
+    const blocks = ["What is it?", "Keeps your\u00a0files  in sync between “three” devices, without an account."];
+    expect(blockFor('files in sync between "three" devices', blocks)).toBe(1);
+    expect(blockFor("files in sync between four devices", blocks)).toBeNull();
+    expect(blockFor("What is it?", blocks)).toBeNull();
+    expect(blockFor(undefined, blocks)).toBeNull();
+    const s = await makeScript();
+    const t = evenTimings(s.segments.flatMap((x) => x.lines).length, 5);
+    const quotes = s.segments[1].lines.filter((l) => l.show === "repo").map((l) => l.quote!);
+    const list = beats(s, t, [{ shots: 2, blocks: quotes }]).filter((x) => x.segment === 1 && x.visual.kind === "quote");
+    expect(list.map((x) => x.visual)).toEqual(quotes.map((_, i) => ({ kind: "quote", repo: 0, block: i })));
+  });
+  it("the intro takes 10 to 20 s and the claim at most 5.5 s", async () => {
+    const s = await makeScript();
+    const n = s.segments[0].lines.length;
+    const at = (claim: number, intro: number) => {
+      const t = evenTimings(s.segments.flatMap((x) => x.lines).length, 30);
+      t.lines[0] = { start: 0, end: claim };
+      t.lines[n] = { ...t.lines[n], start: intro };
+      return introErrors(s, t);
+    };
+    expect([at(5.5, 10), at(4, 20)]).toEqual([[], []]);
+    expect(at(4, 9.9).join()).toContain("the intro is 9.9 s");
+    expect(at(4, 20.1).join()).toContain("the intro is 20.1 s");
+    expect(at(5.6, 15).join()).toContain("the claim takes 5.6 s");
+  });
+  it("words: in order, inside their line, and pinned to the pauses in the sound", () => {
+    const text = "First this, then a much longer second part.";
+    const at = { start: 10, end: 16 };
+    const even = lineWords(text, at, []);
+    expect(even.map((x) => x.text)).toEqual(text.split(" "));
+    expect(even[0].start).toBe(10);
+    expect(even.every((x, i) => x.start < 16 && (i === 0 || x.start > even[i - 1].start))).toBe(true);
+    // The reader stops after the comma until 12.1 s.
+    expect(lineWords(text, at, [{ start: 11.7, end: 12.1 }])[2].start).toBeCloseTo(12.1);
+    // A pause of another line changes nothing.
+    expect(lineWords(text, at, [{ start: 16.2, end: 17 }])).toEqual(even);
+    // "$1,020" takes longer to say than to write.
+    const [, , long, short] = lineWords("It costs $1,020 now ok", at, []).map((x, i, all) => (all[i + 1]?.start ?? 16) - x.start);
+    expect(long).toBeGreaterThan(2 * short);
+  });
+  it("finds the pauses in a sound", () => {
+    const pcm = Int16Array.from({ length: 24_000 }, (_, i) => (i > 9_600 && i < 14_400 ? 20 : 8_000 * Math.sin(i / 10)));
+    const [q, ...more] = quietParts(pcm, 24_000);
+    expect(more).toEqual([]);
+    expect(q.start).toBeCloseTo(0.4, 1);
+    expect(q.end).toBeCloseTo(0.6, 1);
+  });
+  it("caption pages cover every word once, one line at a time", async () => {
+    const s = await makeScript();
+    const lines = s.segments.flatMap((x) => x.lines);
+    const words = trackWords(lines, evenTimings(lines.length, 6), [], LONGFORM.pronounce);
+    const pages = captionPages(words, 34);
+    expect(pages[0][0]).toBe(0);
+    expect(pages.at(-1)![1]).toBe(words.length);
+    expect(pages.every(([a, b], i) => b > a && b - a <= 6 && (i === 0 || a === pages[i - 1][1]) && new Set(words.slice(a, b).map((x) => x.line)).size === 1)).toBe(true);
+    expect(pages.every(([a, b]) => b - a === 1 || words.slice(a, b).map((x) => x.text).join(" ").length <= 34)).toBe(true);
   });
   it("captions: two lines of 42 characters at most, in order", async () => {
     const s = await makeScript();

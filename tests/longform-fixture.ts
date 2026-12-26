@@ -57,7 +57,8 @@ export const fakeAsk = (each = 2): Ask => {
       return { text: `A small team can put its ${WORDS[i]} in ${i + 2} shared folders, and all of it stays on a server they run themselves.`, quote: all[i] };
     };
     const part = () => Array.from({ length: each }, next);
-    return JSON.stringify({ short: { text: "A shared workspace for small teams", quote: `A tidy workspace number ${name.split("-")[1]} for small teams` }, what: part(), who: part(), how: part() });
+    const quote = `A tidy workspace number ${name.split("-")[1]} for small teams`;
+    return JSON.stringify({ short: { text: "A shared workspace for small teams", quote }, problem: { text: "Small teams lose track of where everything is.", quote }, what: part(), who: part(), how: part() });
   };
 };
 

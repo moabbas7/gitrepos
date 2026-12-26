@@ -97,6 +97,12 @@ export async function updateVideo(db: Db, key: { id: string; mode: LongMode }, s
   return r.changes > 0;
 }
 
+export const sampleId = (weekId: string, n: number) => `${weekId}-sample-${n}`;
+
+/** The week's rows that have a script, any mode, newest first: a sample can show one of them again. */
+export const weekScripts = (db: Db, week: string) =>
+  db.all<Pick<VideoRow, "id" | "family" | "variant" | "script" | "repos">>("SELECT id, family, variant, script, repos FROM longform_videos WHERE week = ? AND script IS NOT NULL AND variant IS NOT NULL ORDER BY updated_at DESC LIMIT 10", [week]);
+
 export interface PastVideo {
   family: string;
   variant: string;
@@ -104,10 +110,10 @@ export interface PastVideo {
   repoIds: number[];
 }
 
-/** Videos of this mode that got made, newest first (what rotation and the repeat rule look at). */
+/** Videos of this mode that got made, newest first (what rotation and the repeat rule look at). Samples don't count. */
 export async function pastVideos(db: Db, mode: LongMode, exceptId: string): Promise<PastVideo[]> {
   const rows = await db.all<Pick<VideoRow, "family" | "variant" | "publish_at" | "repos">>(
-    "SELECT family, variant, publish_at, repos FROM longform_videos WHERE mode = ? AND id <> ? AND family IS NOT NULL AND status NOT IN ('WORKING', 'FAILED') ORDER BY publish_at DESC, id DESC LIMIT 60",
+    "SELECT family, variant, publish_at, repos FROM longform_videos WHERE mode = ? AND id <> ? AND id NOT LIKE '%-sample-%' AND family IS NOT NULL AND status NOT IN ('WORKING', 'FAILED') ORDER BY publish_at DESC, id DESC LIMIT 60",
     [mode, exceptId],
   );
   return rows.map((r) => ({ family: r.family!, variant: r.variant ?? r.family!, at: new Date(r.publish_at), repoIds: (JSON.parse(r.repos) as { id: number }[]).map((x) => x.id) }));

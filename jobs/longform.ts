@@ -6,6 +6,8 @@
  *   capture   pricing pages and pictures of the GitHub pages        (no secrets)
  *   script    prices, narration (Gemini), voice input
  *   (voice    jobs/longform/voice.py in a container, no secrets)
+ *   lipsync   mouth shapes for the cat (Rhubarb)                    (no secrets)
+ *   browser   the browser Remotion draws with                       (no secrets)
  *   render    video, teaser, thumbnail, captions                    (no secrets)
  *   publish   what the mode allows: nothing, a private upload, or the scheduled upload
  *   fail      mark the row as failed when a step above failed
@@ -13,21 +15,25 @@
  * The steps hand over through files in .data/longform (git-ignored). No video, picture or sound is
  * ever committed or kept as an artifact.
  */
+import { execFile } from "node:child_process";
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import { CHANNELS } from "@/lib/channels/config";
 import type { Db } from "@/lib/db/types";
-import { buildVideo, loadAvatars, thumbnail } from "@/lib/longform/build";
+import { buildVideo, loadAvatars, thumbnail, type ReadmeShot } from "@/lib/longform/build";
 import { LONGFORM, modeGate, type LongMode } from "@/lib/longform/config";
 import { geminiAsk } from "@/lib/longform/gemini";
+import { cueErrors, type Cue } from "@/lib/longform/lipsync";
 import { chapterMarks, description } from "@/lib/longform/meta";
 import { findPrice, replacedTool, savedPrices, TOOLS, usd, type PricePage } from "@/lib/longform/prices";
 import { followVideo, openVideos, publishVideo, type PublishDeps } from "@/lib/longform/publish";
-import { scriptErrors, tryCommand, writeScript, type RepoFacts, type Script } from "@/lib/longform/script";
-import { claimVideo, getVideo, pastVideos, savePrices, teasersOf, updateVideo, type VideoRow } from "@/lib/longform/store";
+import { RENDER_BUDGET_MIN } from "@/lib/longform/render";
+import { sampleScript, scriptErrors, tryCommand, writeScript, type RepoFacts, type Script } from "@/lib/longform/script";
+import { claimVideo, getVideo, pastVideos, sampleId, savePrices, teasersOf, updateVideo, weekScripts, type VideoRow } from "@/lib/longform/store";
 import { followTeasers, prepareTeasers, type TeaserDeps } from "@/lib/longform/teaser";
 import { inRenderWindow, weekFor } from "@/lib/longform/time";
-import { clock, srt, timingErrors, voiceInput, type Timings } from "@/lib/longform/timeline";
+import { clock, FPS, introErrors, srt, timingErrors, voiceInput, type Timings } from "@/lib/longform/timeline";
 import { recentRepoIds, variantById, variantOrder, type Variant } from "@/lib/longform/topics";
 import { Youtube } from "@/lib/longform/youtube";
 import { ReelBuffer } from "@/lib/reels/buffer-video";
@@ -85,6 +91,8 @@ interface Topic {
   mode: LongMode;
   week: string;
   variant: string;
+  /** Only the cold open, intro and first chapter. */
+  sample: boolean;
   repos: RepoFacts[];
   /** Set when an earlier try already has a checked script: only the render is repeated. */
   script: Script | null;
@@ -153,6 +161,15 @@ async function freeId(db: Db, id: string, again: boolean): Promise<string> {
   throw new Error("too many private tests this week");
 }
 
+/** The first free sample id of the week; a sample that failed is tried again under its own id. */
+async function freeSampleId(db: Db, week: string): Promise<string> {
+  for (let n = 1; n < 100; n++) {
+    const row = await getVideo(db, sampleId(week, n), "private");
+    if (!row || row.status === "FAILED") return sampleId(week, n);
+  }
+  throw new Error("too many samples this week");
+}
+
 async function repoFacts(gh: GitHub, c: Candidate, gained: number, licence: string | null): Promise<RepoFacts | null> {
   const md = await gh.readme(`${c.owner}/${c.name}`);
   if (!md) return null;
@@ -217,12 +234,12 @@ async function topic() {
   const gate = modeGate(LONGFORM.mode, env.LONGFORM_MODE);
   const byHand = !!env.LONGFORM_MODE && env.LONGFORM_MODE !== "config";
   if (!byHand && !inRenderWindow(now())) {
-    report(`Nothing to render now: the weekly video (mode ${gate.mode}) is made from Saturday 10:00 to Sunday 14:00 UK. To test at any time, start this workflow with mode dry-run or private.`);
+    report(`Nothing to render now: the weekly video (mode ${gate.mode}) is made from Saturday 10:00 to Sunday 14:00 UK. To test at any time, start this workflow with mode dry-run, private or sample.`);
     return;
   }
   await job("longform:topic", async (ctx) => {
     const w = weekFor(now(), LONGFORM);
-    const id = gate.mode === "private" ? await freeId(ctx.db, w.id, byHand && env.LONGFORM_AGAIN === "true") : w.id;
+    const id = gate.sample ? await freeSampleId(ctx.db, w.id) : gate.mode === "private" ? await freeId(ctx.db, w.id, byHand && env.LONGFORM_AGAIN === "true") : w.id;
     const row = await claimVideo(ctx.db, { id, mode: gate.mode, week: w.sunday, publishAt: w.publishAt }, now(), byHand);
     if (!row) {
       const old = await getVideo(ctx.db, id, gate.mode);
@@ -230,15 +247,24 @@ async function topic() {
       return;
     }
     write("state.json", { id, mode: gate.mode });
-    report(`## ${id} (${gate.mode})\n`);
+    report(`## ${id} (${gate.mode}${gate.sample ? ", sample" : ""})\n`);
+    const sample = !!gate.sample;
+    if (sample && env.LONGFORM_AGAIN !== "true") {
+      // Another look at this week's newest script, so only the pictures change between two samples.
+      const old = (await weekScripts(ctx.db, row.week)).find((x) => !scriptErrors(JSON.parse(x.script!) as Script, LONGFORM, now()).length);
+      if (old) {
+        Object.assign(row, { family: old.family, variant: old.variant, script: old.script, repos: old.repos });
+        await updateVideo(ctx.db, row, { family: old.family, variant: old.variant, script: old.script, repos: old.repos, title: (JSON.parse(old.script!) as Script).title }, now());
+      }
+    } else if (sample) row.script = null;
     const stored = row.script ? (JSON.parse(row.script) as Script) : null;
     let t: Topic;
     if (stored && row.variant && !scriptErrors(stored, LONGFORM, now()).length) {
       report(`- Topic and script from the earlier try are used again: ${stored.title}`);
-      t = { id, mode: gate.mode, week: row.week, variant: row.variant, repos: [], script: stored };
+      t = { id, mode: gate.mode, week: row.week, variant: row.variant, sample, repos: [], script: stored };
     } else {
       const { variant, repos } = await chooseTopic(ctx.db, row, ctx.log);
-      t = { id, mode: gate.mode, week: row.week, variant: variant.id, repos, script: null };
+      t = { id, mode: gate.mode, week: row.week, variant: variant.id, sample, repos, script: null };
       await updateVideo(ctx.db, row, { family: variant.family, variant: variant.id, script: null, repos: JSON.stringify(repos.map((r) => ({ id: r.id, fullName: `${r.owner}/${r.name}` }))) }, now());
       report(`- Topic: **${variant.subject}** (${variant.id}). Repos: ${repos.map((r) => `${r.owner}/${r.name}${r.replaces ? ` (alternative to ${r.replaces.tool})` : ""}`).join(", ")}`);
     }
@@ -274,29 +300,75 @@ async function script() {
       s = await writeScript({ variant, repos, sunday: t.week, now: now() }, LONGFORM, geminiAsk({ apiKey: config.geminiApiKey, model: config.geminiModel, log: ctx.log }), (m) => report(`- ${m}`));
       await updateVideo(ctx.db, t, { script: JSON.stringify(s), title: s.title, repos: JSON.stringify(s.repos.map((r) => ({ id: r.id, fullName: `${r.owner}/${r.name}` }))) }, now());
     }
+    // The whole script is stored; a sample goes on with its first part only.
+    if (t.sample) s = sampleScript(s);
     write("script.json", s);
-    write("voice.json", voiceInput(s, LONGFORM));
+    write("voice.json", voiceInput(s, LONGFORM, t.sample));
     report(`- Script: **${s.title}**, ${s.words} words, ${s.repos.length} repos${s.total !== null ? `, ${usd(s.total)} a year in verified prices` : ""}`);
   });
 }
 
+/** Rhubarb Lip Sync (a downloaded program, RHUBARB) on both tracks; it also gets the spoken text. */
+async function lipsync() {
+  const bin = env.RHUBARB;
+  if (!bin) throw new Error("RHUBARB must be the path of the rhubarb program");
+  const { tracks } = read<ReturnType<typeof voiceInput>>("voice.json");
+  await Promise.all(
+    tracks.map(async (t) => {
+      write(`voice/${t.name}.txt`, t.lines.map((l) => l.text).join("\n"));
+      await promisify(execFile)(bin, ["-q", "-f", "json", "--extendedShapes", "GHX", "-d", at("voice", `${t.name}.txt`), "-o", at("voice", `${t.name}.mouth.json`), at("voice", `${t.name}.wav`)], { maxBuffer: 16e6 });
+      const { total } = read<Timings>(`voice/${t.name}.json`);
+      const cues = read<{ mouthCues: Cue[] }>(`voice/${t.name}.mouth.json`).mouthCues;
+      const bad = cueErrors(cues, total);
+      if (bad.length) throw new Error(`the lip sync of the ${t.name} is not right: ${bad.join("; ")}`);
+      console.log(`${t.name}: ${cues.length} mouth cues`);
+    }),
+  );
+}
+
+async function browser() {
+  const { ensureBrowser } = await import("@remotion/renderer");
+  await ensureBrowser();
+}
+
 async function render() {
   const s = read<Script>("script.json");
-  const { shots } = read<{ shots: Record<number, string[]> }>("capture.json");
-  const tracks = voiceInput(s, LONGFORM).tracks;
-  const [video, teaser] = [read<Timings>("voice/video.json"), read<Timings>("voice/teaser.json")];
-  const bad = [...timingErrors(video, tracks[0]), ...timingErrors(teaser, tracks[1])];
+  const t = read<Topic>("topic.json");
+  const { shots, readmes } = read<{ shots: Record<number, string[]>; readmes: Record<number, ReadmeShot | null> }>("capture.json");
+  const tracks = voiceInput(s, LONGFORM, t.sample).tracks;
+  const track = (name: string) => ({ timings: read<Timings>(`voice/${name}.json`), cues: read<{ mouthCues: Cue[] }>(`voice/${name}.mouth.json`).mouthCues });
+  const video = track("video");
+  const teaser = t.sample ? null : track("teaser");
+  const bad = [...timingErrors(video.timings, tracks[0]), ...introErrors(s, video.timings), ...(teaser ? timingErrors(teaser.timings, tracks[1]) : [])];
   if (bad.length) throw new Error(`the voiceover is not right: ${bad.join("; ")}`);
-  const started = Date.now();
-  const b = await buildVideo({ script: s, video, teaser, voiceDir: at("voice"), shots: s.repos.map((r) => (shots[r.id] ?? []).map((f) => at("shots", f))), avatars: await loadAvatars(s.repos), handle: HANDLE, dir: DIR, log: console.log });
-  write("captions.srt", srt(s, video));
-  write("description.txt", description(s, video));
+  const b = await buildVideo({
+    script: s,
+    video,
+    teaser,
+    voiceDir: at("voice"),
+    shots: s.repos.map((r) => (shots[r.id] ?? []).map((f) => at("shots", f))),
+    readmes: s.repos.map((r) => {
+      const m = readmes[r.id];
+      return m ? { ...m, file: at("shots", m.file) } : null;
+    }),
+    avatars: await loadAvatars(s.repos),
+    pronounce: LONGFORM.pronounce,
+    handle: HANDLE,
+    dir: DIR,
+    log: console.log,
+  });
+  write("captions.srt", srt(s, video.timings));
+  write("description.txt", description(s, video.timings));
+  const chapter = s.segments[0].lines.length;
   report(
     [
-      `- Video: ${b.video.width}×${b.video.height}, ${clock(b.video.seconds)}, ${Math.round(b.video.bytes / 1e6)} MB, ${b.video.loudness} LUFS, ${b.scenes} scenes, voice speed ${video.speed?.toFixed(2)}, rendered in ${Math.round((Date.now() - started) / 60_000)} min`,
-      `- Teaser: ${b.teaser.width}×${b.teaser.height}, ${Math.round(b.teaser.seconds)} s, ${Math.round(b.teaser.bytes / 1e6)} MB. Thumbnail: ${Math.round(b.thumbBytes / 1000)} KB`,
-      `- Pictures: ${s.repos.map((r) => `${r.name} ${(shots[r.id] ?? []).length}`).join(", ")}`,
-      `- Chapters: ${chapterMarks(s, video).map((c) => `${clock(c.at)} ${c.label}`).join(" · ")}`,
+      `- Video: ${b.video.width}×${b.video.height}, ${clock(b.video.seconds)}, ${Math.round(b.video.bytes / 1e6)} MB, ${b.video.loudness} LUFS, ${b.beats} beats, voice speed ${video.timings.speed?.toFixed(2)}`,
+      `- Hook: claim said in ${video.timings.lines[0].end.toFixed(1)} s, first tool at ${video.timings.lines[chapter].start.toFixed(1)} s`,
+      `- Render: ${b.minutes.toFixed(1)} min, ${b.speed.toFixed(1)} frames a second; a 12-minute video takes about ${Math.round((12 * 60 * FPS) / b.speed / 60)} min (goal: ${RENDER_BUDGET_MIN})${b.halved ? `. **${b.halved} tool parts were drawn at half the frame rate to save time**` : ""}`,
+      ...(b.teaser ? [`- Teaser: ${b.teaser.width}×${b.teaser.height}, ${Math.round(b.teaser.seconds)} s, ${Math.round(b.teaser.bytes / 1e6)} MB`] : []),
+      `- Thumbnail: ${Math.round(b.thumbBytes / 1000)} KB`,
+      `- Pictures: ${s.repos.map((r) => `${r.name} ${(shots[r.id] ?? []).length}${readmes[r.id] ? " + README" : ""}`).join(", ")}`,
+      `- Chapters: ${chapterMarks(s, video.timings).map((c) => `${clock(c.at)} ${c.label}`).join(" · ")}`,
     ].join("\n"),
   );
 }
@@ -353,7 +425,7 @@ async function fail() {
   });
 }
 
-const STEPS: Record<string, () => Promise<void>> = { follow, topic, capture, script, render, publish, fail };
+const STEPS: Record<string, () => Promise<void>> = { follow, topic, capture, script, lipsync, browser, render, publish, fail };
 
 async function cli() {
   const step = STEPS[process.argv[2] ?? ""];

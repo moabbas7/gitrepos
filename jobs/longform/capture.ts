@@ -5,7 +5,8 @@
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { chromium, type Browser, type BrowserContext } from "playwright-core";
+import { chromium, type Browser, type BrowserContext, type Locator, type Page } from "playwright-core";
+import type { ReadmeShot } from "@/lib/longform/build";
 import { pool } from "@/lib/longform/render";
 import type { PaidTool, PricePage } from "@/lib/longform/prices";
 
@@ -39,8 +40,36 @@ export async function pricePages(ctx: BrowserContext, tools: readonly PaidTool[]
   return (await pool(tools.map((t) => () => read(t)), 3)).filter((p) => p !== null);
 }
 
-/** Saves up to 4 pictures as <id>-<n>.png: the repo page, its README, and big README images. */
-export async function repoShots(ctx: BrowserContext, r: { id: number; owner: string; name: string }, dir: string, log: (m: string) => void): Promise<string[]> {
+/** Height of the README picture, and the empty margin around it, in CSS pixels. */
+const README_MAX = 3600;
+const MARGIN = 24;
+
+/** The README as one tall picture with the places of its text blocks, so the video can show the sentence behind a line. */
+async function readmeShot(page: Page, readme: Locator, id: number, dir: string): Promise<ReadmeShot | null> {
+  const box = await readme.boundingBox();
+  if (!box || box.width < 400 || box.height < 200) return null;
+  const top = box.y + (await page.evaluate(() => window.scrollY));
+  const height = Math.min(box.height, README_MAX);
+  const blocks = await readme.evaluate(
+    (el, max) => {
+      const o = el.getBoundingClientRect();
+      return [...el.querySelectorAll<HTMLElement>("h1,h2,h3,p,li,td,blockquote")]
+        .filter((e) => !e.querySelector("p,li,table"))
+        .map((e) => ({ r: e.getBoundingClientRect(), text: e.innerText.replace(/\s+/g, " ").trim().slice(0, 900) }))
+        .filter(({ r, text }) => text.length >= 12 && r.height >= 12 && r.height <= 330 && r.width >= 120 && r.bottom - o.top <= max)
+        .map(({ r, text }) => ({ x: r.x - o.x, y: r.y - o.y, w: r.width, h: r.height, text }));
+    },
+    height,
+  );
+  const clip = { x: Math.max(0, box.x - MARGIN), y: Math.max(0, top - MARGIN), width: box.width + 2 * MARGIN, height: height + 2 * MARGIN };
+  const file = `${id}-readme.png`;
+  await page.screenshot({ path: join(dir, file), clip, fullPage: true });
+  return { file, width: clip.width, height: clip.height, blocks: blocks.map((b) => ({ ...b, x: b.x + box.x - clip.x, y: b.y + top - clip.y })) };
+}
+
+/** Saves up to 4 pictures as <id>-<n>.png (the repo page, its README, big README images) and the tall README. */
+export async function repoShots(ctx: BrowserContext, r: { id: number; owner: string; name: string }, dir: string, log: (m: string) => void): Promise<{ files: string[]; readme: ReadmeShot | null }> {
+  let tall: ReadmeShot | null = null;
   const files: string[] = [];
   const page = await ctx.newPage();
   const save = (bytes: Buffer) => {
@@ -65,6 +94,11 @@ export async function repoShots(ctx: BrowserContext, r: { id: number; owner: str
       await readme.evaluate((el) => window.scrollTo(0, el.getBoundingClientRect().top + window.scrollY - 24));
       await page.waitForTimeout(1_200);
       save(await page.screenshot());
+      try {
+        tall = await readmeShot(page, readme, r.id, dir);
+      } catch (e) {
+        log(`${r.owner}/${r.name}: no README picture: ${why(e)}`);
+      }
       const { default: sharp } = await import("sharp");
       for (const src of images.filter(onGithub)) {
         try {
@@ -82,11 +116,11 @@ export async function repoShots(ctx: BrowserContext, r: { id: number; owner: str
   } finally {
     await page.close();
   }
-  log(`${r.owner}/${r.name}: ${files.length} pictures`);
-  return files;
+  log(`${r.owner}/${r.name}: ${files.length} pictures${tall ? `, README with ${tall.blocks.length} text blocks` : ""}`);
+  return { files, readme: tall };
 }
 
-export async function capture(input: { tools: readonly PaidTool[]; repos: readonly { id: number; owner: string; name: string }[] }, dir: string, log: (m: string) => void): Promise<{ pages: PricePage[]; shots: Record<number, string[]> }> {
+export async function capture(input: { tools: readonly PaidTool[]; repos: readonly { id: number; owner: string; name: string }[] }, dir: string, log: (m: string) => void): Promise<{ pages: PricePage[]; shots: Record<number, string[]>; readmes: Record<number, ReadmeShot | null> }> {
   mkdirSync(dir, { recursive: true });
   let browser: Browser | null = null;
   try {
@@ -96,8 +130,16 @@ export async function capture(input: { tools: readonly PaidTool[]; repos: readon
     await plain.close();
     const gh = await browser.newContext({ locale: "en-US", colorScheme: "dark", viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1.875, serviceWorkers: "block" });
     const shots: Record<number, string[]> = {};
-    await pool(input.repos.map((r) => async () => void (shots[r.id] = await repoShots(gh, r, dir, log))), 3);
-    return { pages, shots };
+    const readmes: Record<number, ReadmeShot | null> = {};
+    await pool(
+      input.repos.map((r) => async () => {
+        const got = await repoShots(gh, r, dir, log);
+        shots[r.id] = got.files;
+        readmes[r.id] = got.readme;
+      }),
+      3,
+    );
+    return { pages, shots, readmes };
   } finally {
     await browser?.close();
   }
