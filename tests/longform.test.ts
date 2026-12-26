@@ -115,10 +115,10 @@ describe("topic rotation", () => {
 });
 
 describe("prices", () => {
-  const tool: PaidTool = { name: "Acme", plan: "Pro", url: "https://acme.com/pricing", host: "acme.com", aliases: [] };
+  const tool: PaidTool = { name: "Acme", plan: "Pro", usdMonth: [5, 30], shows: null, url: "https://acme.com/pricing", host: "acme.com", aliases: [] };
   const page = (text: string, over = {}) => ({ tool: "Acme", url: "https://www.acme.com/pricing", status: 200, text, fetchedAt: AT.toISOString(), ...over });
-  const found = (text: string) => {
-    const r = findPrice(tool, page(text));
+  const found = (text: string, over: Partial<PaidTool> = {}) => {
+    const r = findPrice({ ...tool, ...over }, page(text));
     return "price" in r ? r.price : r.reason;
   };
   it("reads one clear dollar price a month, with the page's own words", () => {
@@ -139,21 +139,72 @@ describe("prices", () => {
     ["Everything in Pro $12 per month", "not on the page"],
     ["Pro+ $39 per month", "not on the page"],
     ["Contact sales", "not on the page"],
+    ["Pro $4 per month", "outside the expected $5–$30"],
+    ["Pro $31 per month", "outside the expected $5–$30"],
+    ["Pro and Enterprise $20 per month", "Enterprise, an add-on or usage"],
+    ["Pro HIPAA compliance $20 per month", "Enterprise, an add-on or usage"],
+    ["Pro Priority Projects Add-On $20 / month", "Enterprise, an add-on or usage"],
+    ["Pro $20 per month add-on", "Enterprise, an add-on or usage"],
+    ["Pro Contact sales $20 per month", "Enterprise, an add-on or usage"],
+    ["Pro overage $20 per month", "Enterprise, an add-on or usage"],
+    ["Pro $20 / project / month", "Enterprise, an add-on or usage"],
+    ["Pro $20 per 1,000 requests per month", "Enterprise, an add-on or usage"],
   ])("leaves out: %s", (text, reason) => expect(found(text)).toContain(reason));
+  it("Vercel: a compliance add-on is never the price of the Pro plan", () => {
+    const vercel = TOOLS.find((t) => t.name === "Vercel")!;
+    const read = (text: string, t = vercel) => findPrice(t, { tool: "Vercel", url: "https://vercel.com/pricing", status: 200, text, fetchedAt: AT.toISOString() });
+    // The page's words on 2026-12-26, which gave "$350 a month" and "Save $4,733/Year".
+    const compliance = "Compliance\nBuilt-in support for global security and data protection standards. Security collateral available for Pro and Enterprise plans.\nCompliance\n\nSOC 2 Type 2\n\nPCI DSS\n\nISO 27001\n\nEU-U.S. DPF\n\nHIPAA BAA\n\n—\n\n$350 / month\n\nCustom";
+    const card = "Start deploying\nPro\nHoliday Bundle\nPro\n$10\nRegular price\n$25\nfirst month\n\nAll the tokens and infrastructure you need to ship your idea to production.";
+    expect(read(compliance)).toEqual({ reason: "the amount is for Enterprise, an add-on or usage, not for the plan" });
+    expect(read(`${card}\n${compliance}`)).toHaveProperty("reason");
+    // The words alone are enough, whatever the range, and the range alone is enough, whatever the words.
+    expect(read(compliance, { ...vercel, usdMonth: [1, 1000] })).toHaveProperty("reason");
+    expect(read("Pro SOC 2 Type 2 $350 / month")).toEqual({ reason: "$350 is outside the expected $15–$30 a month" });
+    expect(read(`Pro\n$20\n/mo\n${compliance}`)).toMatchObject({ price: { usdMonth: 20, plan: "Pro" } });
+    // A script stored by the failed run can't be used again.
+    const old = { ...price("Vercel", 350), quote: "Pro and Enterprise plans. Compliance SOC 2 Type 2 PCI DSS ISO 27001 EU-U.S. DPF HIPAA BAA — $350 / month" };
+    expect(verified(old, AT)).toBe(false);
+    expect(yearlyTotal([price("Notion", 10), price("Slack", 8), old], AT)).toBeNull();
+    expect(yearlyTotal([price("Notion", 10), price("Slack", 8), price("Figma", 16), old], AT)).toBe(34 * 12);
+  });
+  it.each([
+    ["Pro $10 USD Per user/month if billed annually ($12.50 billed monthly)", 12.5, "monthly"],
+    ["Pro is US $5/month billed yearly (US$60/year), or US$7 billed monthly.", 7, "monthly"],
+    ["Pro $17 Per month with annual subscription discount ($200 billed up front). $20 if billed monthly.", 20, "monthly"],
+    ["Pro $10 per month billed annually. Compare: Pro $12 per month billed monthly", 12, "monthly"],
+    ["Pro $12 per user/month, when paying monthly", 12, "monthly"],
+    ["Pro Billed annually Save 20% with annual billing $ 10 / mo per builder", 10, "annual"],
+    ["Pro $5 /month 1 channel · $60 billed yearly (save 2 months)", 5, "annual"],
+    ["Pro $9 per month (billed annually) Team $19 per month (billed annually)", 9, "annual"],
+    ["Pro $10 per month billed annually Business $20 billed monthly", 10, "annual"],
+    ["Pro $10 per month Get started", 10, null],
+  ])("prefers the monthly-billed price, and says when it is billed annually: %s", (text, usdMonth, billed) => {
+    expect(found(text)).toMatchObject({ usdMonth, billed });
+  });
+  it("a page with a monthly/yearly switch: the config says which one it shows", () => {
+    expect(found("Pay monthly Pay yearly Pro $10 per seat / month", { shows: "annual" })).toMatchObject({ billed: "annual" });
+    expect(found("Pro $10 per month billed monthly", { shows: "annual" })).toMatchObject({ billed: "monthly" });
+    expect(verified(price("Notion", 10, { billed: null }), AT)).toBe(false);
+  });
   it("leaves out error pages and other sites", () => {
     expect(findPrice(tool, page("Pro $12 per month", { status: 403 }))).toEqual({ reason: "the page answered HTTP 403" });
     expect(findPrice(tool, page("Pro $12 per month", { url: "https://acme.com.evil.example/" }))).toEqual({ reason: "it redirected away from acme.com" });
   });
   it("a price is only stated while it is recent and its quote backs it", () => {
-    expect(verified(price("Acme", 12), AT)).toBe(true);
-    expect(verified(price("Acme", 12, { usdMonth: 13 }), AT)).toBe(false);
-    expect(verified(price("Acme", 12), new Date(AT.getTime() + 8 * DAY))).toBe(false);
+    expect(verified(price("Notion", 12), AT)).toBe(true);
+    expect(verified(price("Notion", 12, { usdMonth: 13 }), AT)).toBe(false);
+    expect(verified(price("Notion", 16), AT)).toBe(false);
+    expect(verified(price("Notion", 12, { plan: "Business", quote: "Business $12 per month" }), AT)).toBe(false);
+    expect(verified(price("Notion", 12, { quote: "Notion $12 per month" }), AT)).toBe(false);
+    expect(verified(price("Unlisted", 12), AT)).toBe(false);
+    expect(verified(price("Notion", 12), new Date(AT.getTime() + 8 * DAY))).toBe(false);
   });
   it("no total with fewer than 3 verified prices, and each app counts once", () => {
-    expect(yearlyTotal([price("A", 10), price("B", 10)], AT)).toBeNull();
-    expect(yearlyTotal([price("A", 10), price("B", 10), price("B", 10)], AT)).toBeNull();
-    expect(yearlyTotal([price("A", 10), price("B", 10), price("C", 10, { usdMonth: 99 })], AT)).toBeNull();
-    expect(yearlyTotal([price("A", 10), price("B", 8.99), price("C", 5)], AT)).toBe(287);
+    expect(yearlyTotal([price("Notion", 10), price("Slack", 10)], AT)).toBeNull();
+    expect(yearlyTotal([price("Notion", 10), price("Slack", 10), price("Slack", 10)], AT)).toBeNull();
+    expect(yearlyTotal([price("Notion", 10), price("Slack", 10), price("Trello", 5, { usdMonth: 99 })], AT)).toBeNull();
+    expect(yearlyTotal([price("Notion", 10), price("Slack", 8.99), price("Trello", 5)], AT)).toBe(287);
   });
   it("pairs a repo with a paid app only in the repo's own words", () => {
     expect(replacedTool(["An open-source alternative to Notion"])?.tool.name).toBe("Notion");
@@ -168,9 +219,13 @@ describe("prices", () => {
     const r = (i: number) => facts(i, { replaces: { tool: "Notion", quote: "" } });
     expect(savedPrices([r(1), r(2)], new Map([["Notion", price("Notion", 10)]])).map((x) => x.price?.usdMonth ?? null)).toEqual([10, null]);
   });
-  it("the tool list has official https pages and no amounts", () => {
+  it("the tool list has official https pages, exact plans and price ranges", () => {
     expect(TOOLS.length).toBeGreaterThan(20);
     expect(JSON.stringify(TOOLS)).not.toMatch(/\$\d/);
+    expect(TOOLS.filter((t) => ["Vercel", "Notion", "Figma", "Jira", "Loom", "Retool"].includes(t.name)).map((t) => `${t.name} ${t.plan}`).sort()).toEqual(["Figma Professional", "Jira Standard", "Loom Business", "Notion Plus", "Retool Team", "Vercel Pro"]);
+    const x = { name: "X", plan: "Pro", url: "https://x.com/pricing", host: "x.com" };
+    expect(() => parseTools({ tools: [x] })).toThrow(/needs usdMonth/);
+    expect(() => parseTools({ tools: [{ ...x, usdMonth: [20, 10] }] })).toThrow(/needs usdMonth/);
     expect(() => parseTools({ tools: [{ name: "X", plan: "Pro", url: "https://blog.example/x", host: "x.com" }] })).toThrow(/on its host/);
   });
 });
@@ -213,11 +268,14 @@ describe("script", () => {
   });
   it("prices: spoken, totalled in the title only with 3, and never another amount", async () => {
     const tools = ["Notion", "Slack", "Figma"];
-    const repos = (n: number) => Array.from({ length: 7 }, (_, i) => facts(i + 1, i < n ? { replaces: { tool: tools[i], quote: "" }, price: price(tools[i], 10) } : {}));
+    const repos = (n: number, over = {}) => Array.from({ length: 7 }, (_, i) => facts(i + 1, i < n ? { replaces: { tool: tools[i], quote: "" }, price: price(tools[i], 12, over) } : {}));
     const three = await makeScript("alternatives", repos(3));
-    expect(three.total).toBe(360);
-    expect(three.title).toContain("$360");
-    expect(three.segments[1].lines.map((l) => l.text).join(" ")).toContain("Notion's Pro plan costs $10 a month for one person. That's $120 a year.");
+    expect(three.total).toBe(432);
+    expect(three.title).toContain("$432");
+    expect(three.segments[1].lines.map((l) => l.text).join(" ")).toContain("Notion's Plus plan costs $12 a month for one person. That's $144 a year.");
+    const annual = await makeScript("alternatives", repos(3, { billed: "annual" }));
+    expect(annual.segments[1].lines.map((l) => l.text).join(" ")).toContain("Notion's Plus plan costs $12 a month for one person, billed annually. That's $144 a year.");
+    expect(description(annual, evenTimings(annual.segments.flatMap((x) => x.lines).length, 9))).toContain("Notion Plus: $12 a month billed annually, $144 a year.");
     const two = await makeScript("alternatives", repos(2));
     expect(two.total).toBeNull();
     expect(`${two.title} ${two.headline} ${two.thumb.big} ${two.teaser[0].text}`).not.toContain("$");
@@ -390,7 +448,7 @@ describe("journal", () => {
   it("prices are stored with quote, URL and date", async () => {
     const db = await open();
     await savePrices(db, [price("Notion", 10)]);
-    expect(await db.first("SELECT tool, day, usd_month, url, quote FROM longform_prices")).toEqual({ tool: "Notion", day: "2027-01-02", usd_month: 10, url: "https://notion.example/pricing", quote: "Pro $10 per month" });
+    expect(await db.first("SELECT tool, day, usd_month, url, quote FROM longform_prices")).toEqual({ tool: "Notion", day: "2027-01-02", usd_month: 10, url: "https://notion.example/pricing", quote: "Plus $10 per month" });
   });
   it("/latest shows a video only once it is live and public", async () => {
     const db = await open();

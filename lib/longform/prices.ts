@@ -1,13 +1,18 @@
 /**
  * What the paid tools cost, read from their official pricing pages (config/longform-prices.json). Pure.
- * A price is only used when the page itself says "<plan> … $N … per month" in one unambiguous place;
- * a promotion, another currency, a yearly-only amount or two different amounts mean no price.
+ * A price is only used when the page itself says "<plan> … $N … per month" in one unambiguous place
+ * and N is inside the tool's expected range. Enterprise, add-on, compliance and usage prices, a
+ * promotion, another currency, a yearly-only amount or two different amounts mean no price.
  */
 import toolsJson from "@/config/longform-prices.json";
 
 export interface PaidTool {
   name: string;
   plan: string;
+  /** Lowest and highest believable price, US dollars a month. */
+  usdMonth: [number, number];
+  /** The billing the page's monthly/yearly switch starts on, where the text doesn't say it. */
+  shows: "annual" | "monthly" | null;
   url: string;
   host: string;
   aliases: string[];
@@ -53,8 +58,11 @@ export function parseTools(raw: unknown): PaidTool[] {
   const seen = new Set<string>();
   return list.map((t) => {
     if (!t.name || !t.plan || !t.url || !t.host || !onHost(t.url, t.host) || seen.has(t.name)) throw new Error(`config/longform-prices.json: "${t.name}" needs a unique name, a plan and an https url on its host`);
+    const [lo, hi] = t.usdMonth ?? [];
+    if (!(Number(lo) > 0 && Number(hi) > Number(lo)) || t.usdMonth!.length !== 2) throw new Error(`config/longform-prices.json: "${t.name}" needs usdMonth: [lowest, highest]`);
+    if (t.shows && t.shows !== "annual" && t.shows !== "monthly") throw new Error(`config/longform-prices.json: "${t.name}": shows must be annual or monthly`);
     seen.add(t.name);
-    return { name: t.name, plan: t.plan, url: t.url, host: t.host, aliases: t.aliases ?? [] };
+    return { name: t.name, plan: t.plan, usdMonth: [lo!, hi!], shows: t.shows ?? null, url: t.url, host: t.host, aliases: t.aliases ?? [] };
   });
 }
 
@@ -67,6 +75,30 @@ const AMOUNT = /(?:US\s?)?\$\s?(\d{1,4}(?:\.\d{1,2})?)(?![\d,.]*\d)/;
 const PER_MONTH = /^\s*(?:USD)?[^$£€.]{0,30}?(?:\/|\bper\b|\ba\b|,)\s*(?:mo\b|month\b)/i;
 const PROMO = /% off|\bregular price|\boriginal price|\bcurrent price|\bfirst (?:month|\d+ months)|\bfor (?:\d+|one|two|three|six) months\b|\bpromotion|\bcredits? (?:a|per) month|\btrial of\b|\bbonus\b/i;
 const OTHER_DOLLAR = /\b(?:AUD|CAD|NZD|SGD|HKD|MXN)\b|(?:\b[A-Z]|CA|AU|NZ|HK|SG)\$/;
+
+/** Prices of something other than the plan itself. */
+const NOT_THE_PLAN = /\benterprise\b|\badd[\s-]?ons?\b|\bcompliance\b|\bcontact (?:sales|us)\b|\boverages?\b|\bmetered\b|\bpay[ -]as[ -]you[ -]go\b|\busage[ -]based\b|\b(?:per[ -]|additional |extra |on-demand )usage\b/i;
+const PER_UNIT = /(?:\/|\bper\b)\s*(?:[\d.,]+\s*[km]?\s*)?(?:[KMGT]B|(?:AI )?(?:requests?|credits?|tokens?)|runs?|tasks?|minutes?|hours?|projects?|events?|invocations?|messages?|builds?|checks?|operations?|domains?)\b/i;
+const wrongKind = (s: string) => NOT_THE_PLAN.test(s) || PER_UNIT.test(s);
+
+const ANNUAL = /\b(?:(?:billed|paid|paying|pay) (?:annually|yearly)|(?:annual|yearly) (?:billing|subscription|plan)|annually|yearly)\b/i;
+const MONTHLY = /\b(?:billed|paid|paying) monthly\b/i;
+/** "($12.50 billed monthly)", "or $7 billed monthly", ". $20 if billed monthly" after a yearly-billed price. */
+const OR_MONTHLY = /(?:\(|\bor |[.,;] )((?:US\s?)?\$\s?(\d{1,4}(?:\.\d{1,2})?)\s*(?:USD)?[^$£€.;()]{0,30}?\b(?:billed|paid|paying) monthly)\b/i;
+
+/** How the amount is billed, from the words around it (`before` starts at the plan's name). */
+function billing(before: string, tail: string, usdMonth: number): Price["billed"] {
+  const next = /^[^$£€]*/.exec(tail)![0].slice(0, 40);
+  if (MONTHLY.test(next)) return "monthly";
+  if (ANNUAL.test(next)) return "annual";
+  // "$5 /month · $60 billed yearly", "$5 / month Pay $60 / year"
+  const year = /^([^$£€]{0,40})\$\s?([\d,]+(?:\.\d+)?)\s*(?:USD)?\s*(?:billed (?:annually|yearly)|(?:\/|per|a)\s*(?:yr|year))\b/i.exec(tail);
+  if (year && !/\bor\s*$/i.test(year[1]) && Math.abs(Number(year[2].replace(/,/g, "")) / (usdMonth * 12) - 1) < 0.03) return "annual";
+  if (MONTHLY.test(before)) return "monthly";
+  return /\bbilled (?:annually|yearly)\b/i.test(before) ? "annual" : null;
+}
+
+const inRange = (tool: PaidTool, n: number) => n >= tool.usdMonth[0] && n <= tool.usdMonth[1];
 
 /** The plan's price on the page, or why there is none. */
 export function findPrice(tool: PaidTool, page: PricePage): { price: Price } | { reason: string } {
@@ -110,28 +142,44 @@ export function findPrice(tool: PaidTool, page: PricePage): { price: Price } | {
       why.add("the price is zero");
       continue;
     }
-    const tail = after.slice(per[0].length, per[0].length + 40);
-    found.push({
-      tool: tool.name,
-      plan: tool.plan,
-      usdMonth,
-      billed: /^[^$]*\b(?:billed (?:annually|yearly)|annual(?:ly)?|yearly)\b/i.test(tail) ? "annual" : /^[^$]*\bbilled monthly\b/i.test(tail) ? "monthly" : null,
-      startsAt: /\b(?:from|starting (?:at|from)|starts at)\s*$/i.test(before),
-      url: page.url,
-      quote: win.slice(0, a.index + a[0].length + per[0].length).trim(),
-      fetchedAt: page.fetchedAt,
-    });
+    const end = a.index + a[0].length + per[0].length;
+    const quote = win.slice(0, end).trim();
+    const tail = text.slice(m.index + end, m.index + end + 130);
+    if (wrongKind(quote) || /^[^$.]{0,12}\b(?:add[\s-]?on|overage)\b/i.test(tail)) {
+      why.add("the amount is for Enterprise, an add-on or usage, not for the plan");
+      continue;
+    }
+    const base = { tool: tool.name, plan: tool.plan, startsAt: /\b(?:from|starting (?:at|from)|starts at)\s*$/i.test(before), url: page.url, fetchedAt: page.fetchedAt };
+    const billed = billing(before, tail, usdMonth);
+    const add = (p: Pick<Price, "usdMonth" | "billed" | "quote">) => {
+      if (inRange(tool, p.usdMonth)) found.push({ ...base, ...p });
+      else why.add(`$${p.usdMonth} is outside the expected $${tool.usdMonth[0]}–$${tool.usdMonth[1]} a month`);
+    };
+    add({ usdMonth, billed: billed ?? tool.shows, quote });
+    const alt = billed === "annual" ? OR_MONTHLY.exec(tail) : null;
+    if (alt) {
+      const q = text.slice(m.index, m.index + end + alt.index + alt[0].length).trim();
+      if (!wrongKind(q)) add({ usdMonth: Number(alt[2]), billed: "monthly", quote: q });
+    }
   }
   if (!found.length) return { reason: [...why][0] ?? `the "${tool.plan}" plan is not on the page` };
-  if (new Set(found.map((p) => p.usdMonth)).size > 1) return { reason: `the page gives different amounts (${[...new Set(found.map((p) => `$${p.usdMonth}`))].join(", ")})` };
-  return { price: found[0] };
+  // The price when paying monthly, if the page has it.
+  const monthly = found.filter((p) => p.billed === "monthly");
+  const use = monthly.length ? monthly : found;
+  if (new Set(use.map((p) => p.usdMonth)).size > 1) return { reason: `the page gives different amounts (${[...new Set(use.map((p) => `$${p.usdMonth}`))].join(", ")})` };
+  return { price: use.find((p) => p.billed) ?? use[0] };
 }
 
-/** Whether a stored price may be stated now: its quote still backs the amount, and it is recent. */
-export function verified(p: Price, now: Date): boolean {
-  const amount = AMOUNT.exec(p.quote);
+/**
+ * Whether a stored price may be stated now: it is for the plan in the config, inside its range, its
+ * quote still backs the amount, and it is recent. Also stops a stored script from before a rule change.
+ */
+export function verified(p: Price, now: Date, tools: readonly PaidTool[] = TOOLS): boolean {
+  const tool = tools.find((t) => t.name === p.tool);
+  if (!tool || p.plan !== tool.plan || !inRange(tool, p.usdMonth) || wrongKind(p.quote) || (!p.billed && tool.shows)) return false;
+  const amounts = [...p.quote.matchAll(new RegExp(AMOUNT, "g"))].map((m) => Number(m[1]));
   const age = now.getTime() - Date.parse(p.fetchedAt);
-  return !!amount && Number(amount[1]) === p.usdMonth && p.quote.includes(p.plan) && age >= -60_000 && age <= PRICE_MAX_AGE_MS && /^https:\/\//.test(p.url);
+  return amounts.includes(p.usdMonth) && new RegExp(`(?<![\\w+-])${esc(p.plan)}(?![\\w+-])`).test(p.quote) && age >= -60_000 && age <= PRICE_MAX_AGE_MS && /^https:\/\//.test(p.url);
 }
 
 export const perYear = (p: Pick<Price, "usdMonth">) => Math.round(p.usdMonth * 12 * 100) / 100;

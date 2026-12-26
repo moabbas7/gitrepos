@@ -1,7 +1,7 @@
 /** A small invented script with timings, shared by the long-form tests. */
 import { LONGFORM } from "@/lib/longform/config";
 import type { Ask } from "@/lib/longform/gemini";
-import type { Price } from "@/lib/longform/prices";
+import { TOOLS, type Price } from "@/lib/longform/prices";
 import { writeScript, type RepoFacts, type Script } from "@/lib/longform/script";
 import type { Timings } from "@/lib/longform/timeline";
 import { VARIANTS } from "@/lib/longform/topics";
@@ -9,14 +9,15 @@ import { VARIANTS } from "@/lib/longform/topics";
 export const AT = new Date("2027-01-02T10:05:00Z"); // Saturday
 export const SUNDAY = "2027-01-03";
 
+const planOf = (tool: string) => TOOLS.find((t) => t.name === tool)?.plan ?? "Pro";
 export const price = (tool: string, usdMonth: number, over: Partial<Price> = {}): Price => ({
   tool,
-  plan: "Pro",
+  plan: planOf(tool),
   usdMonth,
-  billed: null,
+  billed: "monthly",
   startsAt: false,
   url: `https://${tool.toLowerCase()}.example/pricing`,
-  quote: `Pro $${usdMonth} per month`,
+  quote: `${planOf(tool)} $${usdMonth} per month`,
   fetchedAt: AT.toISOString(),
   ...over,
 });

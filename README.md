@@ -400,7 +400,7 @@ Workflow `longform.yml`, job `jobs/longform.ts`, code `lib/longform/`, tables `l
 The Actions page offers `dry-run` and `private` for tests; it can't make a run live. Each mode keeps its own history, so tests don't use up topics or repos.
 
 1. **Topic:** free alternatives to paid apps, best open-source X, trending this week, then our carousel themes. Least recently used first, never last week's; no repo again within 60 days. Same content filter, spam guard and theme rules as the carousels, checked again right before the upload.
-2. **Prices:** `config/longform-prices.json` lists official pricing pages. An amount counts only if plan, dollars and "per month" stand together on the page, read in the last 7 days; it is stored with quote, URL and date (`longform_prices`). A total needs 3 of them.
+2. **Prices:** `config/longform-prices.json` lists official pricing pages. An amount counts only if the exact plan, dollars and "per month" stand together on the page, read in the last 7 days, and it is inside the tool's `usdMonth` range (after a real price change, edit the range). Enterprise, add-on, compliance and usage prices are refused. The monthly-billed price is preferred; one billed yearly is labelled "billed annually"; it is stored with quote, URL and date (`longform_prices`). A total needs 3 of them.
 3. **Script:** Gemini, one call per chapter. Each line needs a word-for-word quote from the README, metadata or price. 1,500–1,800 words, or the run fails and is retried.
 4. **Voice:** [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) (Apache-2.0), voice `af_heart`, in a container without secrets.
 5. **Video:** cards from `next/og`, screenshots of the public GitHub pages (logged out), assembled with ffmpeg.

@@ -5,7 +5,7 @@
  */
 import { execFile } from "node:child_process";
 import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { FPS, type Scene } from "./timeline";
 
@@ -58,6 +58,9 @@ export const joinArgs = (list: string, wav: string, out: string): string[] => [
   "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-af", "loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000", "-ac", "2", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", out,
 ];
 
+/** The clips to join. Absolute paths: ffmpeg reads relative ones from the list's own folder. */
+export const concatList = (files: readonly string[]): string => files.map((f) => `file '${resolve(f).replace(/'/g, "'\\''")}'`).join("\n");
+
 /** Runs `n` jobs at a time. */
 export async function pool<T>(jobs: readonly (() => Promise<T>)[], n: number): Promise<T[]> {
   const out: T[] = new Array(jobs.length);
@@ -76,7 +79,7 @@ export async function pool<T>(jobs: readonly (() => Promise<T>)[], n: number): P
 export async function assemble(clips: readonly Clip[], size: { width: number; height: number }, wav: string, dir: string, out: string, parallel = 3): Promise<void> {
   await pool(clips.map((c) => () => tool("ffmpeg", clipArgs(c, size))), parallel);
   const list = join(dir, `${size.width}x${size.height}.txt`);
-  writeFileSync(list, clips.map((c) => `file '${c.out.replace(/'/g, "'\\''")}'`).join("\n"));
+  writeFileSync(list, concatList(clips.map((c) => c.out)));
   await tool("ffmpeg", joinArgs(list, wav, out));
 }
 

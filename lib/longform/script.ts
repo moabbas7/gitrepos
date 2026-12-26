@@ -267,7 +267,7 @@ function closing(r: RepoFacts, i: number, seed: number, now: Date): Line[] {
   const out: Line[] = [];
   if (r.price && verified(r.price, now)) {
     const p = r.price;
-    out.push({ text: `For comparison, ${p.tool}'s ${p.plan} plan ${p.startsAt ? "starts at" : "costs"} ${usd(p.usdMonth)} a month for one person. That's ${usd(perYear(p))} a year.`, show: "price" });
+    out.push({ text: `For comparison, ${p.tool}'s ${p.plan} plan ${p.startsAt ? "starts at" : "costs"} ${usd(p.usdMonth)} a month for one person${p.billed === "annual" ? ", billed annually" : ""}. That's ${usd(perYear(p))} a year.`, show: "price" });
   }
   if (r.command) out.push({ text: pick(["To try it, use the command on screen. It comes straight from the README.", "The command on screen, from the project's own README, gets you started.", "Want to try it? Start with the command you see here, it's in the README too."], seed + i), show: "command" });
   if (r.gained > 0) out.push({ text: pick([`It has ${about(r.stars)} stars on GitHub, with ${about(r.gained)} of them from the last seven days.`, `On GitHub, it gained ${about(r.gained)} stars in the last seven days, and has ${about(r.stars)} in total.`], seed + i), show: "stats" });
