@@ -168,8 +168,8 @@ export interface LaunchCheck {
   posted: boolean;
 }
 
-/** Other posts a launch must stay clear of: carousels, the Story and the reel. */
-export const fixedTimes = () => ({ daily: [...SOCIAL.daily, STORY.time, reelsJson.time], weekly: [SOCIAL.weekly] });
+/** Other posts a launch must stay clear of: carousels, the Story and the reels. */
+export const fixedTimes = () => ({ daily: [...new Set([...SOCIAL.daily, STORY.time, ...reelsJson.slots.map((s) => s.time)])], weekly: [SOCIAL.weekly] });
 
 const LIVE_DAY_SQL = "SELECT * FROM launch_posts WHERE mode = ? AND date_uk = ? AND status <> 'FAILED' LIMIT 1";
 

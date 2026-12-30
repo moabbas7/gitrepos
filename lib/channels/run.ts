@@ -6,16 +6,16 @@
  * Each returns the number of problems (the run then turns red).
  */
 import type { ChannelRow, LaunchRow } from "@/lib/extras/store";
-import type { ReelsConfig } from "@/lib/reels/config";
+import { slotNow, type ReelsConfig } from "@/lib/reels/config";
 import { slotRows } from "@/lib/reels/journal";
 import { redact } from "@/lib/reels/redact";
 import { check, type ReelsDeps } from "@/lib/reels/run";
-import { cutoffAt, dueAt, ukDate, windowRun } from "@/lib/reels/time";
+import { cutoffAt, dueAt, ukDate } from "@/lib/reels/time";
 import type { PostRow } from "@/lib/social/store";
 import { CHANNEL_NAMES } from "./config";
 import { channelText } from "./copy";
 import { tiktokSlides } from "./media";
-import { liveChannels, removeFromChannels, rowId, sendToChannel, settleChannels, wantsPost, type ChannelDeps, type Content } from "./push";
+import { liveChannels, longformUploads, removeFromChannels, rowId, sendToChannel, settleChannels, wantsPost, type ChannelDeps, type Content } from "./push";
 
 const MIN = 60_000;
 /** Same margins as the Instagram posts. */
@@ -104,49 +104,54 @@ export async function runLaunchChannels(d: ChannelDeps, load: LoadSlides, rechec
 }
 
 /**
- * Today's reel, in the same pickup window as Instagram's. The reel is read from Drive again, so it
- * doesn't depend on how Instagram's upload went, only on the reel having been there by the cutoff.
+ * The reel of the slot whose pickup window is open (morning or evening), in the same window as
+ * Instagram's. The reel is read from Drive again, so it doesn't depend on how Instagram's upload went,
+ * only on the reel having been there by the cutoff. YouTube's 2-per-24h limit is checked per post.
  */
 export async function runReelChannels(d: ChannelDeps, cfg: ReelsConfig, drive: ReelsDeps["drive"]): Promise<number> {
   let bad = await settleChannels(d, ["reel"]);
   const now = d.now();
   const live = liveChannels(d.cfg);
-  if (!live.length || !windowRun(now, cfg)) return bad;
+  const slot = slotNow(cfg, now);
+  if (!live.length || !slot) return bad;
+  // Long-form videos are uploaded with the YouTube API, not through Buffer: never counted as Shorts.
+  d.notShort ??= await longformUploads(d.db);
   const dateUk = ukDate(now);
+  const slotAt = dueAt(dateUk, slot);
   // An Instagram row with a caption hash means the reel was found and accepted in time, whatever
   // happened next. A row without one: nothing by the cutoff, blocked, or found too late.
-  const ig = await slotRows(d.db, dateUk, cfg.slot, "live");
+  const ig = await slotRows(d.db, dateUk, slot.slot, "live");
   const accepted = ig.find((r) => r.captionSha256);
-  if (!accepted && (ig.length > 0 || now >= cutoffAt(dateUk, cfg))) {
-    d.report(`No reel was accepted for ${dateUk} by the ${cfg.window.cutoff} cutoff: nothing to post.`);
+  if (!accepted && (ig.length > 0 || now >= cutoffAt(dateUk, slot))) {
+    d.report(`No reel was accepted for ${dateUk} ${slot.slot} by the ${slot.window.cutoff} cutoff: nothing to post.`);
     return bad;
   }
-  // One reel a day per channel, even if the log's folder changes between two runs.
-  const today = await d.db.all<Pick<ChannelRow, "post_id" | "channel">>("SELECT post_id, channel FROM channel_posts WHERE kind = 'reel' AND date_uk = ? AND mode = 'live'", [dateUk]);
+  // One reel per slot per channel, even if the log's folder changes between two runs.
+  const mine = await d.db.all<Pick<ChannelRow, "post_id" | "channel">>("SELECT post_id, channel FROM channel_posts WHERE kind = 'reel' AND slot_at = ? AND mode = 'live'", [slotAt.toISOString()]);
   const open: typeof live = [];
   for (const n of live) {
-    const row = today.find((r) => r.channel === n);
+    const row = mine.find((r) => r.channel === n);
     if (!row || (await wantsPost(d, row.post_id, n))) open.push(n);
   }
   if (!open.length) return bad;
 
-  const c = await check({ drive }, { dateUk, slot: cfg.slot });
+  const c = await check({ drive }, { dateUk, slot: slot.slot });
   if (c.kind === "blocked") {
     d.report(`**Stopped:** ${redact(c.reason)}`);
     return bad + 1;
   }
   if (c.kind !== "ok") {
-    d.report("No READY reel yet.");
+    d.report(`No READY ${slot.slot} reel yet.`);
     return bad;
   }
   if (accepted && accepted.folder !== c.row.folder) {
-    d.report(`**Stopped:** the log now has ${c.row.folder}, but Instagram's reel today is ${accepted.folder}.`);
+    d.report(`**Stopped:** the log now has ${c.row.folder}, but Instagram's ${slot.slot} reel today is ${accepted.folder}.`);
     return bad + 1;
   }
   for (const channel of open) {
     try {
-      if (today.some((r) => r.channel === channel && r.post_id !== c.row.folder)) {
-        d.report(`- ${channel}: another reel was already prepared for ${dateUk}`);
+      if (mine.some((r) => r.channel === channel && r.post_id !== c.row.folder)) {
+        d.report(`- ${channel}: another reel was already prepared for ${dateUk} ${slot.slot}`);
         bad++;
         continue;
       }
@@ -154,7 +159,7 @@ export async function runReelChannels(d: ChannelDeps, cfg: ReelsConfig, drive: R
         postId: c.row.folder,
         kind: "reel",
         channel,
-        slotAt: dueAt(dateUk, cfg),
+        slotAt,
         minAheadMs: REEL_AHEAD_MS,
         build: async () => reelContent(channel, c),
       });

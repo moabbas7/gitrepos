@@ -694,7 +694,7 @@ async function skipInstagram(db: Db, id: string, reason: string, client: BufferC
   const row = await getPost(db, id);
   if (!row) {
     const slot = slotFromId(id, SOCIAL);
-    if (!slot) throw new Error(`"${id}" is not a post id (daily-YYYY-MM-DD-HHMM for ${SOCIAL.daily.join("/")}, or weekly-YYYY-MM-DD on a ${SOCIAL.weekly.weekday})`);
+    if (!slot) throw new Error(`"${id}" is not a post id (daily-YYYY-MM-DD-HHMM for ${SOCIAL.daily.join("/")} on ${SOCIAL.dailyDays.join("/")}, or weekly-YYYY-MM-DD on a ${SOCIAL.weekly.weekday})`);
     await insertPost(db, { id, kind: slot.kind, slotAt: slot.at, status: "skipped", error: `skip-post: ${reason}` }, now);
     return `${id} was not generated yet: marked skipped, it won't be generated`;
   }

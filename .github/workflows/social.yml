@@ -4,7 +4,8 @@ name: social (Instagram carousels via Buffer)
 # the run 1.5 h before retries anything that failed and re-checks queued posts against the
 # blocklist and spam guard. After generating, it starts a deploy-only site rebuild (unless one is
 # already queued or running) so the post is on /latest well before its slot (jobs/lib/rebuild.ts).
-# Post times, repo counts and channels: config/social.json.
+# Post times (themed carousel Mon + Wed 06:21, recap Fri 10:41 UK), repo counts and channels:
+# config/social.json.
 # Content rules: brand/content-guide.md. Skip a post: the skip-post workflow.
 #
 # The Worker also dispatches it 30 min after each post: that run reads the post back from Buffer and
@@ -26,9 +27,9 @@ name: social (Instagram carousels via Buffer)
 on:
   schedule:
     # Backup only: the gitrepos-cron Worker dispatches this 3 h and 1.5 h before each post (UK
-    # time: daily 06:21, Friday 10:41). These run ~25 min after the 3 h slot in both GMT and BST;
+    # time: Monday and Wednesday 06:21, Friday 10:41). These run ~25 min after the 3 h slot in both GMT and BST;
     # the gate skips a covered slot.
-    - cron: "46 2,3 * * *"
+    - cron: "46 2,3 * * 1,3"
     - cron: "6 7,8 * * 5"
   workflow_dispatch:
     inputs:

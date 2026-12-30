@@ -8,6 +8,10 @@ import { LONGFORM, longformAlerts, longformDecision, longformHealth, newAlerts, 
 
 // The real file with a fixed mode, so these tests don't depend on the mode it is set to.
 vi.mock("@/config/longform.json", async (original) => ({ default: { ...(await original<{ default: object }>()).default, mode: "private" } }));
+// The Worker's other switches at fixed modes, never the real files'.
+vi.mock("@/config/reels.json", async (original) => ({ default: { ...(await original<{ default: object }>()).default, mode: "dry-run" } }));
+vi.mock("@/config/launches.json", async (original) => ({ default: { ...(await original<{ default: object }>()).default, mode: "dry-run" } }));
+vi.mock("@/config/story.json", async (original) => ({ default: { ...(await original<{ default: object }>()).default, mode: "dry-run" } }));
 
 const run = (at: string, o: Partial<RunInfo> = {}): RunInfo => ({ id: 1, workflow: "longform.yml", status: "completed", conclusion: "success", createdAt: at, event: "workflow_dispatch", ...o });
 const row = (o: Partial<LongformRow> = {}): LongformRow => ({

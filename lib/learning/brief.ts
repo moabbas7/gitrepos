@@ -26,10 +26,11 @@ const topic = (id: string) => themeById(id)?.label ?? id;
 const hook = (s: string) => (isHookStyle(s) ? HOOK_STYLE_LABEL[s] : s);
 const stat = (g: GroupStat, name: string) => `${name} (${times(g.average / 100)} typical, ${g.samples} posts)`;
 
-export function buildBrief(o: { day: string; now: Date; posts: readonly LearnPost[]; ideas: readonly TopicIdea[]; competitors?: string | null }): BriefRow {
+export function buildBrief(o: { day: string; now: Date; posts: readonly LearnPost[]; ideas: readonly TopicIdea[]; competitors?: string | null; schedule?: string | null }): BriefRow {
   const { posts, now } = o;
   const week = posts.filter((p) => p.type === "reel" && Date.parse(p.sentAt) >= now.getTime() - 7 * DAY);
   const lines: string[] = [];
+  if (o.schedule) lines.push(o.schedule, "");
 
   const reels = [...new Set(week.map((p) => p.postId))]
     .map((id) => {

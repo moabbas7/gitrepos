@@ -455,8 +455,9 @@ describe("post-now (one-off push of a failed/missed slot)", () => {
 
   it("refuses future slots, other statuses, slots already in Buffer, and unknown ids, touching nothing", async () => {
     const cases: [() => Promise<ReturnType<typeof db>>, string, RegExp][] = [
-      [() => slotRow("failed"), "daily-2026-12-17-0621", /no stored post/],
-      [async () => slotRow("failed", { id: "daily-2026-12-17-0621", slotAt: new Date("2026-12-17T06:21:00Z") }), "daily-2026-12-17-0621", /in the future/],
+      [() => slotRow("failed"), "daily-2026-12-21-0621", /no stored post/],
+      [async () => slotRow("failed", { id: "daily-2026-12-21-0621", slotAt: new Date("2026-12-21T06:21:00Z") }), "daily-2026-12-21-0621", /in the future/],
+      [() => slotRow("failed"), "daily-2026-12-17-0621", /not a post id/], // Thursday: no themed carousel
       [() => slotRow("pushed"), ID, /status is pushed/],
       [() => slotRow("published"), ID, /status is published/],
       [() => slotRow("generated"), ID, /status is generated/],

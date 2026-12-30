@@ -9,8 +9,9 @@
  *  - Honesty check: reads the site's /status.json; if the data is older than 2.5 h it logs
  *    `stale` and re-dispatches hourly (at most every 50 min) even mid-slot.
  *  - Logs every decision to Workers Logs, and dispatches/errors/stale alerts to D1 dispatch_log.
- *  - Reels: every tick in the 19:30–20:25 UK pickup window, dispatches reels.yml (own concurrency
- *    group, alongside the above) until today's slot is settled in D1 reels_journal.
+ *  - Reels: every tick in a slot's pickup window (evening 19:30–20:25 daily, morning 04:05–06:05 Tue,
+ *    Thu, Sat, Sun; UK), dispatches reels.yml (own concurrency group, alongside the above) until that
+ *    slot is settled in D1 reels_journal.
  *  - 30 min after a live reel's publish time, dispatches reels.yml once more to read it back.
  *  - Extras: dispatches extras.yml hourly 08:00–20:00 UK (launch check + promo Story), and once 30 min
  *    after each live launch post or Story to read it back.
@@ -57,7 +58,11 @@ import {
   postNowCheckTimes,
   readSiteStatus,
   reelChannelsPending,
+  reelCheckSlotNow,
   REELS,
+  reelSlotAt,
+  reelSlotNow,
+  reelSlotsOn,
   reelsAlerts,
   reelsCheckDecision,
   reelsDecision,
@@ -75,6 +80,7 @@ import {
   type LongformRow,
   type LongformTeaserRow,
   type ReelRow,
+  type ReelSlotSpec,
   type RunInfo,
   type SiteStatusResult,
   type SocialPostRow,
@@ -401,7 +407,7 @@ async function postAlerts(env: Env, now: Date) {
     alerts.push({ kind: "social", message: `social_posts unreadable: ${String(e).slice(0, 160)}`, since: null });
   }
   try {
-    alerts.push(...reelsAlerts(now, await reelRows(env, now), REELS_MODE === "live"));
+    alerts.push(...reelsAlerts(now, await reelRows(env, now), REELS_MODE === "live", await reelsStarted(env)));
   } catch (e) {
     alerts.push({ kind: "reels", message: `reels_journal unreadable: ${String(e).slice(0, 160)}`, since: null });
   }
@@ -457,29 +463,47 @@ async function dispatch(env: Env, now: Date, wf: string, reason: string) {
 const REELS_MODE = reelsConfig.mode as "dry-run" | "draft" | "live";
 
 /**
- * Whether the current reels mode has nothing left to do: today's slot has a journal row (live,
+ * First dispatch of reels.yml per slot (ms), so a new slot isn't "missing" before its first window.
+ * Dispatch reasons name the slot; older evening dispatches didn't, so any other one counts for it.
+ */
+async function reelsStarted(env: Env): Promise<Record<string, number | null>> {
+  const out: Record<string, number | null> = {};
+  for (const s of REELS.slots) {
+    const others = REELS.slots.filter((x) => x.slot !== s.slot).map((x) => x.slot);
+    const legacy = s.slot === "evening" ? ` OR (${others.map(() => "detail NOT LIKE ?").join(" AND ") || "1"})` : "";
+    const r = await env.DB.prepare(`SELECT MIN(ts) AS ts FROM dispatch_log WHERE workflow = ? AND action = 'dispatched' AND (detail LIKE ?${legacy})`)
+      .bind(REELS.workflow, `%${s.slot}%`, ...(legacy ? others.map((o) => `%${o}%`) : []))
+      .first<{ ts: string | null }>();
+    out[s.slot] = r?.ts ? Date.parse(r.ts) : null;
+  }
+  return out;
+}
+
+/**
+ * Whether the current reels mode has nothing left to do for `slot` today: it has a journal row (live,
  * dry-run), or the one draft exists (draft). Throws if D1 can't be read.
  */
-async function reelsSettled(env: Env, now: Date): Promise<{ settled: boolean; scheduled: boolean }> {
+async function reelsSettled(env: Env, now: Date, slot: ReelSlotSpec): Promise<{ settled: boolean; scheduled: boolean }> {
   const row =
     REELS_MODE === "draft"
       ? await env.DB.prepare("SELECT status FROM reels_journal WHERE mode = 'draft' AND channel_id = ? LIMIT 1").bind(reelsConfig.channel.id).first<{ status: string }>()
-      : await env.DB.prepare("SELECT status FROM reels_journal WHERE date_uk = ? AND slot = ? AND mode = ? LIMIT 1").bind(ukClock(now).date, REELS.slot, REELS_MODE).first<{ status: string }>();
+      : await env.DB.prepare("SELECT status FROM reels_journal WHERE date_uk = ? AND slot = ? AND mode = ? LIMIT 1").bind(ukClock(now).date, slot.slot, REELS_MODE).first<{ status: string }>();
   return { settled: !!row, scheduled: REELS_MODE === "live" && row?.status === "SCHEDULED" };
 }
 
 /**
- * Today's reel on TikTok and YouTube, once Instagram's slot is settled. `pending`: a live channel still
- * needs it (never when no reel was accepted: those journal rows have no caption hash). `open`: waiting
- * for Buffer to confirm it was sent. An unreadable table must not affect Instagram: nothing to do.
+ * The slot's reel on TikTok and YouTube, once Instagram's slot is settled. `pending`: a live channel
+ * still needs it (never when no reel was accepted: those journal rows have no caption hash). `open`:
+ * waiting for Buffer to confirm it was sent. An unreadable table must not affect Instagram: nothing to do.
  */
-async function reelChannels(env: Env, now: Date): Promise<{ pending: boolean; open: boolean }> {
+async function reelChannels(env: Env, now: Date, slot: ReelSlotSpec): Promise<{ pending: boolean; open: boolean }> {
   try {
     const { date } = ukClock(now);
-    const rows = (await channelRows(env, now)).filter((r) => r.kind === "reel" && r.date_uk === date);
+    const at = reelSlotAt(date, slot);
+    const rows = (await channelRows(env, now)).filter((r) => r.kind === "reel" && Date.parse(r.slot_at) === Date.parse(at));
     const open = rows.some((r) => ["SCHEDULED", "CHECK", "IN_FLIGHT"].includes(r.status));
-    if (!LIVE_CHANNELS.length || !reelChannelsPending(now, rows, LIVE_CHANNELS, date)) return { pending: false, open };
-    const accepted = await env.DB.prepare("SELECT 1 AS x FROM reels_journal WHERE date_uk = ? AND slot = ? AND mode = 'live' AND caption_sha256 IS NOT NULL LIMIT 1").bind(date, REELS.slot).first();
+    if (!LIVE_CHANNELS.length || !reelChannelsPending(now, rows, LIVE_CHANNELS, at)) return { pending: false, open };
+    const accepted = await env.DB.prepare("SELECT 1 AS x FROM reels_journal WHERE date_uk = ? AND slot = ? AND mode = 'live' AND caption_sha256 IS NOT NULL LIMIT 1").bind(date, slot.slot).first();
     return { pending: !!accepted, open };
   } catch (e) {
     console.error(`channel_posts unavailable: ${String(e)}`);
@@ -487,20 +511,25 @@ async function reelChannels(env: Env, now: Date): Promise<{ pending: boolean; op
   }
 }
 
-async function reelsTick(env: Env, now: Date, runs: readonly RunInfo[]) {
+async function slotState(env: Env, now: Date, slot: ReelSlotSpec | null) {
   let st = { settled: false, scheduled: false };
+  if (!slot) return st;
   try {
-    st = await reelsSettled(env, now);
+    st = await reelsSettled(env, now, slot);
     if (REELS_MODE === "live" && st.settled) {
-      const c = await reelChannels(env, now);
+      const c = await reelChannels(env, now, slot);
       st = { settled: !c.pending, scheduled: st.scheduled || c.open };
     }
   } catch (e) {
     // Journal unreadable (e.g. migration not applied): dispatch anyway; the job's pre-flight says why.
     console.error(`reels_journal unavailable: ${String(e)}`);
   }
-  const d = reelsDecision(now, runs, st.settled);
-  const c = reelsCheckDecision(now, runs, st.scheduled);
+  return st;
+}
+
+async function reelsTick(env: Env, now: Date, runs: readonly RunInfo[]) {
+  const d = reelsDecision(now, runs, (await slotState(env, now, reelSlotNow(now))).settled);
+  const c = reelsCheckDecision(now, runs, (await slotState(env, now, reelCheckSlotNow(now))).scheduled);
   console.log(JSON.stringify({ workflow: REELS.workflow, action: d.dispatch || c.dispatch ? "dispatch" : "idle", reason: d.dispatch ? d.reason : c.reason }));
   if (d.dispatch) await dispatch(env, now, REELS.workflow, `${d.reason} (mode ${REELS_MODE})`);
   else if (c.dispatch) await dispatch(env, now, REELS.workflow, c.reason);
@@ -516,23 +545,49 @@ interface ReelsJournalRow {
   note: string | null;
 }
 
-/** One-line reels status plus the last few journal rows, for /health. */
+const short = (n: string | null | undefined) => (n ? n.slice(0, 200) : null);
+
+/**
+ * Reels for /health: today's slots side by side (morning on its days, evening every day), each with
+ * Instagram, TikTok and YouTube status and note (a skipped YouTube copy shows why), plus the last
+ * few journal rows.
+ */
 async function reelsHealth(env: Env, now: Date) {
   const { date } = ukClock(now);
-  const window = `window ${REELS.window.start}–${REELS.window.cutoff} UK, publish ${REELS.time} UK`;
+  const todays = reelSlotsOn(date);
+  const windows = REELS.slots.map((s) => `${s.slot}: ready by ${s.readyBy}, window ${s.window.start}–${s.window.cutoff}, publish ${s.time} UK`).join(" · ");
   try {
     const recent = (
-      await env.DB.prepare("SELECT folder, mode, status, date_uk, slot, updated_at, note FROM reels_journal ORDER BY updated_at DESC LIMIT 5").all<ReelsJournalRow>()
+      await env.DB.prepare("SELECT folder, mode, status, date_uk, slot, updated_at, note FROM reels_journal ORDER BY updated_at DESC LIMIT 6").all<ReelsJournalRow>()
     ).results.map((r) => ({ ...r, note: r.note ? r.note.slice(0, 160) : null }));
-    const today = (
-      await env.DB.prepare("SELECT folder, status FROM reels_journal WHERE date_uk = ? AND slot = ? AND mode = ? ORDER BY created_at LIMIT 1")
-        .bind(date, REELS.slot, REELS_MODE)
-        .first<{ folder: string; status: string }>()
+    const journal = (
+      await env.DB.prepare("SELECT folder, status, slot, note FROM reels_journal WHERE date_uk = ? AND mode = ? ORDER BY created_at").bind(date, REELS_MODE).all<{ folder: string; status: string; slot: string; note: string | null }>()
+    ).results;
+    let channels: ChannelPostRow[] = [];
+    try {
+      channels = (await channelRows(env, now)).filter((r) => r.kind === "reel");
+    } catch {
+      /* shown without the channels */
+    }
+    const today = Object.fromEntries(
+      REELS.slots.map((s) => {
+        if (!todays.includes(s)) return [s.slot, `no ${s.slot} reel today`];
+        const ig = journal.find((r) => r.slot === s.slot);
+        const at = reelSlotAt(date, s);
+        const ch = (n: string) => {
+          const r = channels.find((x) => x.channel === n && Date.parse(x.slot_at) === Date.parse(at));
+          return r ? { status: r.status, note: short(r.note), link: r.link } : "no post yet";
+        };
+        return [s.slot, { publish: `${s.time} UK`, readyBy: `${s.readyBy} UK`, folder: ig?.folder ?? null, instagram: ig ? { status: ig.status, note: short(ig.note) } : "no entry yet", tiktok: ch("tiktok"), youtube: ch("youtube") }];
+      }),
     );
-    const state = today ? `${today.status} (${today.folder})` : "no entry yet";
-    return { line: `mode ${REELS_MODE} · ${date} ${REELS.slot}: ${state} · ${window}`, recent };
+    const line = todays.map((s) => {
+      const ig = journal.find((r) => r.slot === s.slot);
+      return `${s.slot}: ${ig ? `${ig.status} (${ig.folder})` : "no entry yet"}`;
+    });
+    return { line: `mode ${REELS_MODE} · ${date} ${line.join(" · ")}`, schedule: windows, today, recent };
   } catch (e) {
-    return { line: `mode ${REELS_MODE} · journal unavailable: ${String(e).slice(0, 120)} · ${window}`, recent: [] };
+    return { line: `mode ${REELS_MODE} · journal unavailable: ${String(e).slice(0, 120)}`, schedule: windows, recent: [] };
   }
 }
 

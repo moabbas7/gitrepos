@@ -132,7 +132,10 @@ describe("plan (Worker tick)", () => {
 describe("social.yml (carousels)", () => {
   it("post times match config/social.json", () => {
     const cfg = JSON.parse(readFileSync("config/social.json", "utf8"));
-    expect([...SOCIAL_POSTS.daily]).toEqual(cfg.daily);
+    expect([...SOCIAL_POSTS.daily.times]).toEqual(cfg.daily);
+    const num: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+    expect([...SOCIAL_POSTS.daily.weekdays]).toEqual(cfg.dailyDays.map((d: string) => num[d]));
+    expect(cfg.dailyDays).toEqual(["Mon", "Wed"]);
     expect(SOCIAL_POSTS.weekly.time).toBe(cfg.weekly.time);
     expect(cfg.weekly.weekday).toBe("Fri");
     expect(SOCIAL_POSTS.weekly.weekday).toBe(5);
@@ -142,14 +145,16 @@ describe("social.yml (carousels)", () => {
     const day = (iso: string) => socialDispatchTimes(at(iso)).map((d) => d.toISOString()).filter((t) => t.startsWith(iso.slice(0, 10)));
     // Monday 14 Dec 2026, GMT: 06:21 UK only
     expect(day("2026-12-14T12:00:00Z")).toEqual(["2026-12-14T03:21:00.000Z", "2026-12-14T04:51:00.000Z", "2026-12-14T06:51:00.000Z"]);
-    // Friday 18 Dec adds the 10:41 recap
-    expect(day("2026-12-18T12:00:00Z")).toContain("2026-12-18T07:41:00.000Z");
-    expect(day("2026-12-18T12:00:00Z")).toContain("2026-12-18T09:11:00.000Z");
-    // Tuesday 14 Jul 2026, BST: one hour earlier in UTC
-    expect(day("2026-07-14T12:00:00Z")).toEqual(["2026-07-14T02:21:00.000Z", "2026-07-14T03:51:00.000Z", "2026-07-14T05:51:00.000Z"]);
-    expect(day("2026-12-18T12:00:00Z")).toContain("2026-12-18T11:11:00.000Z"); // Friday recap check run
+    // Friday 18 Dec: only the 10:41 recap (no themed carousel on Fridays)
+    expect(day("2026-12-18T12:00:00Z")).toEqual(["2026-12-18T07:41:00.000Z", "2026-12-18T09:11:00.000Z", "2026-12-18T11:11:00.000Z"]);
+    // Tuesday, Thursday, Saturday, Sunday: no carousel at all
+    for (const d of ["2026-12-15", "2026-12-17", "2026-12-19", "2026-12-20"]) expect(day(`${d}T12:00:00Z`)).toEqual([]);
+    // Wednesday 15 Jul 2026, BST: one hour earlier in UTC
+    expect(day("2026-07-15T12:00:00Z")).toEqual(["2026-07-15T02:21:00.000Z", "2026-07-15T03:51:00.000Z", "2026-07-15T05:51:00.000Z"]);
     expect(slotStart("social.yml", at("2026-12-14T04:00:00Z")).toISOString()).toBe("2026-12-14T03:21:00.000Z");
-    expect(slotStart("social.yml", at("2026-12-14T02:00:00Z")).toISOString()).toBe("2026-12-13T06:51:00.000Z");
+    // Monday before the first run: the last one was Friday's recap check.
+    expect(slotStart("social.yml", at("2026-12-14T02:00:00Z")).toISOString()).toBe("2026-12-11T11:11:00.000Z");
+    expect(slotStart("social.yml", at("2026-12-15T12:00:00Z")).toISOString()).toBe("2026-12-14T06:51:00.000Z");
     // No evening slot any more: after the 06:51 check run, nothing until the next day.
     expect(slotStart("social.yml", at("2026-12-14T20:00:00Z")).toISOString()).toBe("2026-12-14T06:51:00.000Z");
   });
@@ -198,36 +203,38 @@ describe("carousel alerts", () => {
   const row = (id: string, status: string, error: string | null = null) => ({ id, slot_at: "", status, error });
 
   it("names slots with the social_posts ids", () => {
-    expect(socialSlots(at("2026-12-18T12:00:00Z"), 0, 0).map((s) => [s.id, s.at.toISOString()])).toEqual([
-      ["daily-2026-12-18-0621", "2026-12-18T06:21:00.000Z"],
+    expect(socialSlots(at("2026-12-18T12:00:00Z"), 4, 0).map((s) => [s.id, s.at.toISOString()])).toEqual([
+      ["daily-2026-12-14-0621", "2026-12-14T06:21:00.000Z"],
+      ["daily-2026-12-16-0621", "2026-12-16T06:21:00.000Z"],
       ["weekly-2026-12-18", "2026-12-18T10:41:00.000Z"],
     ]);
   });
 
   it("is quiet when every slot was confirmed sent (or skipped on purpose)", () => {
     const h = socialHealth(at("2026-12-16T09:00:00Z"), [
-      row("daily-2026-12-14-0621", "published"),
-      row("daily-2026-12-15-0621", "skipped", "skip-post: holiday"),
+      row("daily-2026-12-14-0621", "skipped", "skip-post: holiday"),
       { ...row("daily-2026-12-16-0621", "published"), meta: JSON.stringify({ links: { ig: "https://instagram.com/p/x" } }) },
     ]);
     expect(h.ok).toBe(true);
     expect(h.slots.at(-2)).toMatchObject({ id: "daily-2026-12-16-0621", status: "published", links: ["https://instagram.com/p/x"] });
-    expect(h.slots.at(-1)).toMatchObject({ id: "daily-2026-12-17-0621", status: "upcoming" });
+    // Thursday has no carousel: the next one is Friday's recap.
+    expect(h.slots.at(-1)).toMatchObject({ id: "weekly-2026-12-18", status: "upcoming" });
   });
 
   it("flags this week's failure: missed with Buffer's reason, an unconfirmed push, a slot never generated", () => {
-    const h = socialHealth(at("2026-12-18T12:00:00Z"), [
-      row("daily-2026-12-17-0621", "missed", 'Buffer schema changed: ImageAssetInput has no "url"'),
-      row("daily-2026-12-18-0621", "pushed"),
-    ]);
+    const h = socialHealth(at("2026-12-17T12:00:00Z"), [row("daily-2026-12-16-0621", "missed", 'Buffer schema changed: ImageAssetInput has no "url"')]);
     expect(h.ok).toBe(false);
-    expect(h.alerts.map((a) => a.message)).toEqual([
-      'carousel daily-2026-12-17-0621 (2026-12-17T06:21Z): missed: Buffer schema changed: ImageAssetInput has no "url"',
-      "carousel daily-2026-12-18-0621 (2026-12-18T06:21Z): pushed but not confirmed sent by Buffer",
+    expect(h.alerts.map((a) => a.message)).toEqual(['carousel daily-2026-12-16-0621 (2026-12-16T06:21Z): missed: Buffer schema changed: ImageAssetInput has no "url"']);
+    expect(socialHealth(at("2026-12-17T12:00:00Z"), [row("daily-2026-12-16-0621", "pushed")]).alerts.map((a) => a.message)).toEqual([
+      "carousel daily-2026-12-16-0621 (2026-12-16T06:21Z): pushed but not confirmed sent by Buffer",
+    ]);
+    expect(socialHealth(at("2026-12-18T12:00:00Z"), [row("daily-2026-12-16-0621", "published")]).alerts.map((a) => a.message)).toEqual([
       "carousel weekly-2026-12-18 (2026-12-18T10:41Z): no post was generated (did social.yml run?)",
     ]);
+    // No carousel is expected on Tuesday or Thursday.
+    expect(socialHealth(at("2026-12-15T12:00:00Z"), [row("daily-2026-12-14-0621", "published")]).ok).toBe(true);
     // Older than 48 h: no longer an alert.
-    expect(socialHealth(at("2026-12-21T07:30:00Z"), [row("daily-2026-12-20-0621", "published"), row("daily-2026-12-21-0621", "published")]).ok).toBe(true);
+    expect(socialHealth(at("2026-12-21T07:30:00Z"), [row("weekly-2026-12-18", "missed"), row("daily-2026-12-21-0621", "published")]).ok).toBe(true);
   });
 
   it("waits an hour after the slot before alerting, then logs each alert once", () => {
@@ -293,6 +300,30 @@ describe("reel alerts", () => {
     expect(reelsCheckDecision(at("2026-12-15T21:30:00Z"), [r("2026-12-15T21:20:05Z")], true).dispatch).toBe(false);
     expect(reelsCheckDecision(at("2026-12-15T21:30:00Z"), [r("2026-12-15T20:20:05Z")], true).dispatch).toBe(true);
     expect(reelsCheckDecision(at("2026-12-15T21:50:00Z"), [], true).dispatch).toBe(false);
+    // Morning reel (Tuesday): read back at 06:51.
+    expect(reelsCheckDecision(at("2026-12-15T06:51:00Z"), [], true)).toMatchObject({ dispatch: true, reason: expect.stringMatching(/^morning reel check/) });
+    expect(reelsCheckDecision(at("2026-12-16T06:51:00Z"), [], true).dispatch).toBe(false); // Wednesday: no morning reel
+  });
+
+  it("the morning slot: a missing row alerts only once reels.yml was dispatched for it, and only on its days", () => {
+    const morning = (over: Partial<ReelRow> = {}) => reel({ folder: "gitrepos_insta_002", slot: "morning", slot_at: "2026-12-15T06:21:00.000Z", ...over });
+    const started = { evening: 0, morning: Date.parse("2026-12-10T04:05:00Z") };
+    const tue = at("2026-12-15T12:00:00Z");
+    // Not started yet (just deployed): no alert for a morning that never ran.
+    expect(reelsAlerts(tue, [reel({ date_uk: "2026-12-14", slot_at: "2026-12-14T20:42:00.000Z" })], true).map((a) => a.message)).toEqual([]);
+    expect(reelsAlerts(tue, [reel({ date_uk: "2026-12-14", slot_at: "2026-12-14T20:42:00.000Z" })], true, started).map((a) => a.message)).toEqual([
+      "reel 2026-12-15 morning: nothing recorded by the 06:05 UK cutoff (did reels.yml run?)",
+    ]);
+    expect(reelsAlerts(tue, [reel({ date_uk: "2026-12-14", slot_at: "2026-12-14T20:42:00.000Z" }), morning()], true, started)).toEqual([]);
+    // A skipped morning (nothing READY by 06:05) is shown with its reason.
+    expect(reelsAlerts(tue, [reel({ date_uk: "2026-12-14", slot_at: "2026-12-14T20:42:00.000Z" }), morning({ status: "SKIPPED", note: "no READY row by the 06:05 cutoff" })], true, started)[0].message).toBe(
+      "reel gitrepos_insta_002 (2026-12-15 morning): SKIPPED: no READY row by the 06:05 cutoff",
+    );
+    // Wednesday has no morning reel of its own: Tuesday's is the one that must exist.
+    const wed = at("2026-12-16T22:00:00Z");
+    const wedEvening = reel({ date_uk: "2026-12-16", slot_at: "2026-12-16T20:42:00.000Z" });
+    expect(reelsAlerts(wed, [wedEvening, morning()], true, started)).toEqual([]);
+    expect(reelsAlerts(wed, [wedEvening], true, started).map((a) => a.message)).toEqual(["reel 2026-12-15 morning: nothing recorded by the 06:05 UK cutoff (did reels.yml run?)"]);
   });
 });
 

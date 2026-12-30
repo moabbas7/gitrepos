@@ -27,7 +27,7 @@ const DAY = 24 * HOUR;
  * Carousel post times, UK local (Europe/London, follows GMT/BST). Must match config/social.json
  * (a test checks). social.yml is dispatched 3 h and 1.5 h before each post.
  */
-export const SOCIAL_POSTS = { daily: ["06:21"], weekly: { weekday: 5 /* Fri */, time: "10:41" } } as const;
+export const SOCIAL_POSTS = { daily: { weekdays: [1 /* Mon */, 3 /* Wed */], times: ["06:21"] }, weekly: { weekday: 5 /* Fri */, time: "10:41" } } as const;
 /**
  * Minutes before each post that social.yml is dispatched: generate + push at 3 h, retry and
  * re-check at 1.5 h, and a check run 30 min after the post that reads it back from Buffer
@@ -66,7 +66,8 @@ export function socialSlots(now: Date, back = 1, ahead = 1): SocialSlot[] {
   for (let k = -back; k <= ahead; k++) {
     const day = new Date(Date.UTC(ukToday.getUTCFullYear(), ukToday.getUTCMonth(), ukToday.getUTCDate() + k));
     const ymd = day.toISOString().slice(0, 10);
-    const times: { t: string; id: string }[] = SOCIAL_POSTS.daily.map((t) => ({ t, id: `daily-${ymd}-${t.replace(":", "")}` }));
+    const daily = (SOCIAL_POSTS.daily.weekdays as readonly number[]).includes(day.getUTCDay()) ? SOCIAL_POSTS.daily.times : [];
+    const times: { t: string; id: string }[] = daily.map((t) => ({ t, id: `daily-${ymd}-${t.replace(":", "")}` }));
     if (day.getUTCDay() === SOCIAL_POSTS.weekly.weekday) times.push({ t: SOCIAL_POSTS.weekly.time, id: `weekly-${ymd}` });
     for (const { t, id } of times) {
       const [hh, mm] = t.split(":").map(Number);
@@ -104,20 +105,31 @@ export function postNowCheckTimes(rows: readonly SocialPostRow[]): Date[] {
   return out;
 }
 
-/** Dispatch instants for social.yml on the UK days around `now` (sorted). */
+/**
+ * Dispatch instants for social.yml on the UK days around `now` (sorted). Looks 4 days back: with
+ * carousels on Mon, Wed and Fri only, the previous one can be 3 days ago (Fri -> Mon).
+ */
 export function socialDispatchTimes(now: Date): Date[] {
   const out: number[] = [];
-  for (const s of socialSlots(now)) for (const lead of SOCIAL_LEADS_MIN) out.push(s.at.getTime() - lead * MIN);
+  for (const s of socialSlots(now, 4, 1)) for (const lead of SOCIAL_LEADS_MIN) out.push(s.at.getTime() - lead * MIN);
   return out.sort((a, b) => a - b).map((t) => new Date(t));
 }
 
 /**
- * Reels (config/reels.json; a test keeps these in step): reels.yml is dispatched every tick in the
- * pickup window, UK local time, until today's slot is settled in the journal. It has its own
- * concurrency group and is dispatched alongside plan()'s choice, so the data workflows never take
- * its ticks.
+ * Reels (config/reels.json; a test keeps these in step): one reel per slot on its UK weekdays
+ * (getUTCDay numbers of the UK date). reels.yml is dispatched every tick in the slot's pickup window,
+ * UK local time, until the slot is settled in the journal. It has its own concurrency group and is
+ * dispatched alongside plan()'s choice, so the data workflows never take its ticks.
  */
-export const REELS = { workflow: "reels.yml", slot: "evening", time: "20:42", window: { start: "19:30", cutoff: "20:25" } } as const;
+export const REELS = {
+  workflow: "reels.yml",
+  slots: [
+    { slot: "morning", days: [2, 4, 6, 0], time: "06:21", readyBy: "04:00", window: { start: "04:05", cutoff: "06:05" } },
+    { slot: "evening", days: [0, 1, 2, 3, 4, 5, 6], time: "20:42", readyBy: "20:25", window: { start: "19:30", cutoff: "20:25" } },
+  ],
+} as const;
+
+export type ReelSlotSpec = (typeof REELS.slots)[number];
 
 /** UK local date (YYYY-MM-DD) and minutes since midnight at `now`. */
 export function ukClock(now: Date): { date: string; minutes: number } {
@@ -127,32 +139,57 @@ export function ukClock(now: Date): { date: string; minutes: number } {
 
 const hmMinutes = (s: string) => Number(s.slice(0, 2)) * 60 + Number(s.slice(3, 5));
 
-export function reelsDecision(now: Date, runs: readonly RunInfo[], settled: boolean): { dispatch: boolean; reason: string } {
-  const { minutes } = ukClock(now);
-  if (minutes < hmMinutes(REELS.window.start) || minutes >= hmMinutes(REELS.window.cutoff)) return { dispatch: false, reason: "outside the reels pickup window" };
-  if (settled) return { dispatch: false, reason: "today's reel slot is already settled" };
-  const busy = runs.find((r) => r.workflow === REELS.workflow && isActive(r));
-  if (busy) return { dispatch: false, reason: `reels run ${busy.id} is already ${busy.status}` };
-  return { dispatch: true, reason: `reels pickup window ${REELS.window.start}–${REELS.window.cutoff} UK` };
+/** Reel slots that run on a UK date, in time order. */
+export const reelSlotsOn = (dateUk: string): ReelSlotSpec[] => REELS.slots.filter((s) => (s.days as readonly number[]).includes(new Date(`${dateUk}T12:00:00Z`).getUTCDay()));
+
+/** UTC instant of a UK wall time on a UK date. */
+const ukAtMs = (dateUk: string, hm: string) => {
+  const [y, m, d] = dateUk.split("-").map(Number);
+  return ukWallToUtc(y, m, d, Number(hm.slice(0, 2)), Number(hm.slice(3, 5))).getTime();
+};
+
+/** Publish instant (ISO) of a slot on a UK date: channel_posts.slot_at of its reel. */
+export const reelSlotAt = (dateUk: string, s: ReelSlotSpec) => new Date(ukAtMs(dateUk, s.time)).toISOString();
+
+/** Today's slot whose pickup window [start, cutoff) is open, or null. */
+export function reelSlotNow(now: Date): ReelSlotSpec | null {
+  const { date, minutes } = ukClock(now);
+  return reelSlotsOn(date).find((s) => minutes >= hmMinutes(s.window.start) && minutes < hmMinutes(s.window.cutoff)) ?? null;
 }
 
 /** Minutes after the publish time that reels.yml is dispatched once more to read the reel back. */
 export const REELS_CHECK_AFTER_MIN = 30;
 
+/** Today's slot whose read-back window (30-60 min after its publish time) is open, or null. */
+export function reelCheckSlotNow(now: Date): ReelSlotSpec | null {
+  const { date, minutes } = ukClock(now);
+  return reelSlotsOn(date).find((s) => minutes >= hmMinutes(s.time) + REELS_CHECK_AFTER_MIN && minutes < hmMinutes(s.time) + REELS_CHECK_AFTER_MIN + 30) ?? null;
+}
+
+/** `settled`: the open slot (reelSlotNow) is already settled in the journal. */
+export function reelsDecision(now: Date, runs: readonly RunInfo[], settled: boolean): { dispatch: boolean; reason: string } {
+  const slot = reelSlotNow(now);
+  if (!slot) return { dispatch: false, reason: "outside the reels pickup windows" };
+  if (settled) return { dispatch: false, reason: `today's ${slot.slot} reel slot is already settled` };
+  const busy = runs.find((r) => r.workflow === REELS.workflow && isActive(r));
+  if (busy) return { dispatch: false, reason: `reels run ${busy.id} is already ${busy.status}` };
+  return { dispatch: true, reason: `${slot.slot} reels pickup window ${slot.window.start}–${slot.window.cutoff} UK` };
+}
+
 /**
  * After a live reel's publish time: dispatch reels.yml once (outside the pickup window it only
- * reports, after settling the reel against Buffer: PUBLISHED or ERROR). `scheduled`: today's live
- * journal row is still SCHEDULED.
+ * reports, after settling the reel against Buffer: PUBLISHED or ERROR). `scheduled`: the checked
+ * slot's (reelCheckSlotNow) live journal row is still SCHEDULED.
  */
 export function reelsCheckDecision(now: Date, runs: readonly RunInfo[], scheduled: boolean): { dispatch: boolean; reason: string } {
-  const { minutes } = ukClock(now);
-  const from = hmMinutes(REELS.time) + REELS_CHECK_AFTER_MIN;
-  if (minutes < from || minutes >= from + 30) return { dispatch: false, reason: "not the reel check window" };
-  if (!scheduled) return { dispatch: false, reason: "no scheduled reel to check" };
-  const since = now.getTime() - (minutes - from) * MIN - 60_000;
+  const slot = reelCheckSlotNow(now);
+  if (!slot) return { dispatch: false, reason: "not a reel check window" };
+  if (!scheduled) return { dispatch: false, reason: `no scheduled ${slot.slot} reel to check` };
+  const from = hmMinutes(slot.time) + REELS_CHECK_AFTER_MIN;
+  const since = now.getTime() - (ukClock(now).minutes - from) * MIN - 60_000;
   const ran = runs.find((r) => r.workflow === REELS.workflow && Date.parse(r.createdAt) >= since);
   if (ran) return { dispatch: false, reason: `reels run ${ran.id} already checked it` };
-  return { dispatch: true, reason: `reel check ${REELS_CHECK_AFTER_MIN} min after the ${REELS.time} UK publish time` };
+  return { dispatch: true, reason: `${slot.slot} reel check ${REELS_CHECK_AFTER_MIN} min after the ${slot.time} UK publish time` };
 }
 
 /**
@@ -266,7 +303,8 @@ export function socialHealth(now: Date, rows: readonly SocialPostRow[]): SocialH
   const t = now.getTime();
   const byId = new Map(rows.map((r) => [r.id, r]));
   // A post-now carousel counts from its own Buffer dueAt, not the slot time it missed.
-  const slots = socialSlots(now, 3, 1)
+  // Three carousels a week: look far enough ahead to show the next one (Wed -> Fri, Fri -> Mon).
+  const slots = socialSlots(now, 3, 3)
     .map((s) => ({ ...s, at: postNowDueAt(byId.get(s.id)?.meta) ?? s.at }))
     .filter((s) => s.at.getTime() >= t - ALERT_WINDOW_MS)
     .sort((a, b) => a.at.getTime() - b.at.getTime());
@@ -309,10 +347,10 @@ const REEL_BAD = ["ERROR", "NEEDS_REVIEW", "CHECK", "FAILED", "IN_FLIGHT", "SKIP
 
 /**
  * Live reels of the last 48 h: anything but PUBLISHED is an alert once its slot is an hour past
- * (SCHEDULED then means Buffer hasn't confirmed it sent), and so is no journal row at all for the
- * latest slot whose pickup cutoff has passed (the reels workflow never recorded anything).
+ * (SCHEDULED then means Buffer hasn't confirmed it sent), and so is no journal row at all for a
+ * slot's latest run whose pickup cutoff has passed (the reels workflow never recorded anything).
  */
-export function reelsAlerts(now: Date, rows: readonly ReelRow[], live: boolean): Alert[] {
+export function reelsAlerts(now: Date, rows: readonly ReelRow[], live: boolean, started: Partial<Record<string, number | null>> = { evening: 0 }): Alert[] {
   if (!live) return [];
   const t = now.getTime();
   const alerts: Alert[] = [];
@@ -324,14 +362,20 @@ export function reelsAlerts(now: Date, rows: readonly ReelRow[], live: boolean):
     else if (r.status === "SCHEDULED" && slot !== null && slot + ALERT_AFTER_MS <= t)
       alerts.push({ kind: "reels", message: `${label}: scheduled but not confirmed sent by Buffer ${Math.round((t - slot) / MIN)} min after its slot`, since: slot + ALERT_AFTER_MS });
   }
-  // The latest UK day whose cutoff (+15 min for the last run) has passed must have a row.
-  const { date, minutes } = ukClock(now);
-  const cutoffPassed = minutes >= hmMinutes(REELS.window.cutoff) + 15;
-  const day = cutoffPassed ? date : ukClock(new Date(t - 24 * HOUR)).date;
-  if (!rows.some((r) => r.date_uk === day && r.slot === REELS.slot)) {
-    const [y, m, d] = day.split("-").map(Number);
-    const cut = ukWallToUtc(y, m, d, Number(REELS.window.cutoff.slice(0, 2)), Number(REELS.window.cutoff.slice(3))).getTime() + 15 * MIN;
-    alerts.push({ kind: "reels", message: `reel ${day} ${REELS.slot}: nothing recorded by the ${REELS.window.cutoff} UK cutoff (did reels.yml run?)`, since: cut });
+  // Each slot's latest run (today or yesterday) whose cutoff (+15 min for the last run) has passed
+  // must have a row, once the Worker has dispatched reels.yml for that slot (`started`: first
+  // dispatch per slot, ms), so a new slot isn't missing before its first window.
+  for (const s of REELS.slots) {
+    const first = started[s.slot];
+    if (first === undefined || first === null) continue;
+    for (const day of [ukClock(now).date, ukClock(new Date(t - DAY)).date]) {
+      if (!reelSlotsOn(day).includes(s)) continue;
+      const cut = ukAtMs(day, s.window.cutoff) + 15 * MIN;
+      if (cut > t) continue;
+      if (first <= cut && !rows.some((r) => r.date_uk === day && r.slot === s.slot))
+        alerts.push({ kind: "reels", message: `reel ${day} ${s.slot}: nothing recorded by the ${s.window.cutoff} UK cutoff (did reels.yml run?)`, since: cut });
+      break;
+    }
   }
   return alerts;
 }
@@ -414,12 +458,13 @@ export interface ChannelSource {
 }
 
 /**
- * Whether a live channel still has to get today's reel, so reels.yml keeps being dispatched in the
- * pickup window: no row yet, or a try that failed before anything was created.
+ * Whether a live channel still has to get the reel of the slot published at `slotAt` (ISO), so
+ * reels.yml keeps being dispatched in the pickup window: no row yet, or a try that failed before
+ * anything was created.
  */
-export function reelChannelsPending(now: Date, rows: readonly ChannelPostRow[], live: readonly ChannelName[], dateUk: string): boolean {
+export function reelChannelsPending(now: Date, rows: readonly ChannelPostRow[], live: readonly ChannelName[], slotAt: string): boolean {
   return live.some((n) => {
-    const r = rows.find((x) => x.channel === n && x.kind === "reel" && x.date_uk === dateUk);
+    const r = rows.find((x) => x.channel === n && x.kind === "reel" && Date.parse(x.slot_at) === Date.parse(slotAt));
     if (!r) return true;
     if (r.attempts >= CHANNEL_MAX_ATTEMPTS) return false;
     return r.status === "FAILED" || (r.status === "PREPARING" && now.getTime() - Date.parse(r.updated_at) > CHANNEL_STALE_MS);
@@ -493,8 +538,8 @@ export function learnAlerts(now: Date, last: LearnReportRow | null, started: boo
 /** The learning section of /health. */
 export function learnHealth(last: LearnReportRow | null, learning: string) {
   if (!last) return { switch: learning, lastRun: "not run yet" };
-  const { problems, coverage, themes, weightsChanged, insightsSheet, briefSheet, visits, steering } = learnReport(last);
-  return { switch: learning, lastRun: last.updated_at, day: last.day, status: last.status, steering, coverage, themes, weightsChanged, insightsSheet, briefSheet, visits, problems };
+  const { problems, coverage, themes, weightsChanged, insightsSheet, briefSheet, scheduleSheet, visits, steering } = learnReport(last);
+  return { switch: learning, lastRun: last.updated_at, day: last.day, status: last.status, steering, coverage, themes, weightsChanged, insightsSheet, briefSheet, scheduleSheet, visits, problems };
 }
 
 /**

@@ -1,8 +1,9 @@
 /**
  * The reels runner's logic (jobs/reels.ts wires in the real Drive, Buffer and D1). The handoff
  * rules it follows:
- *  - Only today's (UK) READY row for the configured slot, never a previous date or a late reel.
- *  - Pickup window 19:30–20:25 UK: the run that can't be followed by another tick before the
+ *  - Only today's (UK) READY row for the slot whose window is open (config/reels.json slots: morning
+ *    on some days, evening every day), never a previous date or a late reel.
+ *  - Each slot's pickup window (evening 19:30–20:25, morning 04:05–06:05 UK): the run that can't be followed by another tick before the
  *    cutoff waits for the cutoff, checks once more, and records SKIPPED if there is still nothing.
  *  - dry-run: no Buffer calls at all. draft: one saveToDraft post of the approved reel, no dueAt,
  *    at most one per channel. live: scheduled for the slot time with automatic publishing, or
@@ -14,12 +15,12 @@ import type { Db } from "@/lib/db/types";
 import type { ReelBufferLike, ReelChannel, BufferPost } from "./buffer-video";
 import { reelPostInput } from "./buffer-video";
 import { postOutcome } from "@/lib/social/buffer";
-import type { ReelsConfig } from "./config";
+import { slotForReport, slotNow, slotsOn, type ReelsConfig, type ReelSlot } from "./config";
 import type { ReelFiles } from "./drive";
 import { channelRows, getRow, insertRow, noneFolder, resolveSql, sha256, slotRows, updateRow, UNRESOLVED, type JournalKey, type JournalRow, type JournalStatus, type ReelsMode } from "./journal";
 import { inspectMp4, type Mp4Info } from "./mp4";
 import { captionTitle, isFixture, normText, selectReel, type LogRow, type Selection } from "./rows";
-import { cutoffAt, dueAt, lastTickBeforeCutoff, ukDate, windowRun } from "./time";
+import { cutoffAt, dueAt, lastTickBeforeCutoff, ukDate } from "./time";
 
 const MIN = 60_000;
 /** Don't create a scheduled post this close to its publish time. */
@@ -221,7 +222,7 @@ export async function reelsPublicationCheck(
 }
 
 /** Upload, journal IN_FLIGHT, create, persist. Draft when slotAt is null. */
-async function publish(d: ReelsDeps, c: Extract<Checked, { kind: "ok" }>, slotAt: Date | null): Promise<ReelsResult> {
+async function publish(d: ReelsDeps, c: Extract<Checked, { kind: "ok" }>, slotAt: Date | null, slot: ReelSlot | null = null): Promise<ReelsResult> {
   const { cfg, mode, db } = d;
   const row = c.row;
   const key: JournalKey = { folder: row.folder, channelId: cfg.channel.id, mode };
@@ -254,7 +255,7 @@ async function publish(d: ReelsDeps, c: Extract<Checked, { kind: "ok" }>, slotAt
     asset = await buffer.waitReady(ch!.organizationId, await buffer.upload(ch!.organizationId, c.files.video, c.files.videoName));
   } catch (e) {
     // Nothing was posted. Retry at the next tick, unless this was the last chance for the slot.
-    if (!slotAt || !lastTickBeforeCutoff(d.now(), cfg)) throw e;
+    if (!slotAt || !slot || !lastTickBeforeCutoff(d.now(), slot)) throw e;
     await insertRow(db, { ...base, status: "SKIPPED", note: `video upload to Buffer failed at the last check: ${errText(e)}` }, d.now());
     d.report(`**SKIPPED:** the video upload to Buffer failed at the last check: ${errText(e)}`);
     return { failed: true, outcome: "SKIPPED (upload failed)" };
@@ -297,44 +298,48 @@ async function slotRun(d: ReelsDeps): Promise<ReelsResult> {
   const { cfg, mode, db } = d;
   const now = d.now();
   const dateUk = ukDate(now);
-  const target = `${dateUk} ${cfg.slot}`;
-  const want = { dateUk, slot: cfg.slot };
+  const slot = slotNow(cfg, now);
 
-  if (!windowRun(now, cfg)) {
-    const c = await check(d, want);
+  if (!slot) {
+    const next = slotForReport(cfg, now);
+    const target = next ? `${dateUk} ${next.slot}` : dateUk;
+    const c = await check(d, next ? { dateUk, slot: next.slot } : { dateUk, slot: "evening" });
     reportLog(d, c);
     reportCheck(d, c, target);
-    d.report("", `Outside the ${cfg.window.start}–${cfg.window.cutoff} UK pickup window: report only, nothing recorded.`);
+    const windows = slotsOn(cfg, dateUk).map((s) => `${s.slot} ${s.window.start}–${s.window.cutoff}`).join(", ");
+    d.report("", `Outside today's pickup windows (${windows} UK): report only, nothing recorded.`);
     return { failed: c.kind === "blocked", outcome: `report only (${c.kind})` };
   }
-  const done = await slotRows(db, dateUk, cfg.slot, mode);
+  const target = `${dateUk} ${slot.slot}`;
+  const want = { dateUk, slot: slot.slot };
+  const done = await slotRows(db, dateUk, slot.slot, mode);
   if (done.length) {
     d.report(`${target} is already settled in ${mode} mode: ${done.map((r) => `${r.status} (${r.folder})`).join(", ")}.`);
     return { failed: false, outcome: `already ${done[0].status}` };
   }
 
-  const cutoff = cutoffAt(dateUk, cfg);
+  const cutoff = cutoffAt(dateUk, slot);
   let c = await check(d, want);
   if (c.kind === "ok" && now >= cutoff) {
-    await insertRow(db, { folder: c.row.folder, channelId: cfg.channel.id, mode, dateUk, slot: cfg.slot, status: "SKIPPED", note: `READY row found after the ${cfg.window.cutoff} cutoff; late reels are never published` }, d.now());
-    d.report(`**SKIPPED:** ${c.row.folder} was found after the ${cfg.window.cutoff} cutoff.`);
+    await insertRow(db, { folder: c.row.folder, channelId: cfg.channel.id, mode, dateUk, slot: slot.slot, status: "SKIPPED", note: `READY row found after the ${slot.window.cutoff} cutoff; late reels are never published` }, d.now());
+    d.report(`**SKIPPED:** ${c.row.folder} was found after the ${slot.window.cutoff} cutoff.`);
     return { failed: false, outcome: "SKIPPED (after cutoff)" };
   }
   if (c.kind !== "ok") {
-    if (now < cutoff && !lastTickBeforeCutoff(now, cfg)) {
+    if (now < cutoff && !lastTickBeforeCutoff(now, slot)) {
       reportCheck(d, c, target);
-      d.report(`A later check before ${cfg.window.cutoff} UK will try again.`);
+      d.report(`A later check before ${slot.window.cutoff} UK will try again.`);
       return { failed: c.kind === "blocked", outcome: c.kind };
     }
     if (now < cutoff) {
-      d.report(`Last check before the cutoff: waiting until ${cfg.window.cutoff} UK for one final look.`);
+      d.report(`Last check before the cutoff: waiting until ${slot.window.cutoff} UK for one final look.`);
       await d.sleep(cutoff.getTime() - now.getTime());
       c = await check(d, want);
     }
     if (c.kind !== "ok") {
-      const folder = c.kind === "blocked" && c.folder ? c.folder : noneFolder(dateUk, cfg.slot);
-      const note = c.kind === "blocked" ? `blocked at the cutoff: ${c.reason}` : `no READY row by the ${cfg.window.cutoff} cutoff`;
-      await insertRow(db, { folder, channelId: cfg.channel.id, mode, dateUk, slot: cfg.slot, status: "SKIPPED", note }, d.now());
+      const folder = c.kind === "blocked" && c.folder ? c.folder : noneFolder(dateUk, slot.slot);
+      const note = c.kind === "blocked" ? `blocked at the cutoff: ${c.reason}` : `no READY row by the ${slot.window.cutoff} cutoff`;
+      await insertRow(db, { folder, channelId: cfg.channel.id, mode, dateUk, slot: slot.slot, status: "SKIPPED", note }, d.now());
       reportLog(d, c);
       reportCheck(d, c, target);
       d.report(`**SKIPPED:** ${note}.`);
@@ -343,7 +348,7 @@ async function slotRun(d: ReelsDeps): Promise<ReelsResult> {
   }
 
   reportCheck(d, c, target);
-  const slotAt = dueAt(dateUk, cfg);
+  const slotAt = dueAt(dateUk, slot);
   if (mode === "dry-run") {
     await insertRow(
       db,
@@ -352,7 +357,7 @@ async function slotRun(d: ReelsDeps): Promise<ReelsResult> {
         channelId: cfg.channel.id,
         mode,
         dateUk,
-        slot: cfg.slot,
+        slot: slot.slot,
         slotAt: slotAt.toISOString(),
         status: "DRY_RUN",
         repoUrl: c.row.repo_url,
@@ -363,10 +368,10 @@ async function slotRun(d: ReelsDeps): Promise<ReelsResult> {
       },
       d.now(),
     );
-    d.report(`**DRY_RUN:** live mode would schedule ${c.row.folder} for ${cfg.time} UK (${slotAt.toISOString()}). No Buffer calls were made.`);
+    d.report(`**DRY_RUN:** live mode would schedule ${c.row.folder} for ${slot.time} UK (${slotAt.toISOString()}). No Buffer calls were made.`);
     return { failed: false, outcome: "DRY_RUN" };
   }
-  return publish(d, c, slotAt);
+  return publish(d, c, slotAt, slot);
 }
 
 async function draftRun(d: ReelsDeps): Promise<ReelsResult> {

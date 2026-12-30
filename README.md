@@ -288,7 +288,7 @@ Three switches (`lib/ads.ts`):
 Branded 1080×1350 carousels for [@gitrepos.si](https://www.instagram.com/gitrepos.si/), generated from the live rankings and scheduled through Buffer. Copy rules: `brand/content-guide.md`. Slide design: DESIGN.md §10.
 
 - **When** (`config/social.json`, UK local time):
-  - daily at 06:21, one theme a day (`config/themes.json`): cover + 5 repos + CTA (7 slides);
+  - Monday and Wednesday at 06:21 (`dailyDays`), one theme each (`config/themes.json`): cover + 5 repos + CTA (7 slides);
   - Friday 10:41: weekly recap, cover + 10 repos + CTA (12 slides).
 - **Which repos.**
   - **Dailies:** the next theme in the rotation (15 themes, never the same one two days running). Repos fit by GitHub topic or by their own name/description, and must be gaining stars today and this week. A theme without 5 good repos is passed over for the next one. The "Trending today" theme uses the Trending Today list, topped up from Trending Week. Ethical hacking only picks from a hand-checked list and carries a disclaimer.
@@ -339,7 +339,7 @@ The same posts also go to TikTok [@gitrepos.si](https://www.tiktok.com/@gitrepos
 |---|---|---|---|
 | Daily carousel, Friday recap | photo post | – | `social` (job run `social:channels`) |
 | Launch post | photo post | – | `extras` (`extras:channels`) |
-| Reel, 20:42 | video | Short, public | `reels` (`reels:channels`) |
+| Reel, 20:42 daily; 06:21 Tue/Thu/Sat/Sun | video | Short, public (2 per 24 h; long-form uploads don't count) | `reels` (`reels:channels`) |
 | Promo Story, `post-now` | – | – | Instagram only |
 
 - **`mode` per channel**, switched by hand: `draft` sends nothing from the scheduled runs, only the draft test uses the channel. `live` posts. Going back to `draft` doesn't remove a post that is already in Buffer; it is still followed up.

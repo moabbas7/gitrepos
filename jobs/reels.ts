@@ -1,7 +1,7 @@
 /**
  * Instagram reels from Instinct's private Drive folder (config/reels.json, lib/reels/run.ts).
- * Run by the `reels` workflow, which the gitrepos-cron Worker dispatches every 10 minutes in the
- * 19:30–20:25 UK pickup window.
+ * Run by the `reels` workflow, which the gitrepos-cron Worker dispatches every 10 minutes in each
+ * slot's pickup window (evening 19:30–20:25 daily, morning 04:05–06:05 Tue/Thu/Sat/Sun, UK).
  *
  *   npx tsx jobs/reels.ts            (mode from config/reels.json; REELS_DRY_RUN=1 forces dry-run)
  *

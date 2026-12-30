@@ -1,9 +1,10 @@
 {
-  "$comment": "Instagram reels from Instinct's Drive folder (jobs/reels.ts). mode: dry-run (reads Drive, zero Buffer calls) | draft (one Buffer draft of draftFolder, no dueAt) | live (schedules today's evening reel). Only Mir changes mode and draftFolder. Times are UK local (Europe/London). The Drive folder and log file IDs are GitHub Actions variables, never in this repo.",
+  "$comment": "Instagram reels from Instinct's Drive folder (jobs/reels.ts). mode: dry-run (reads Drive, zero Buffer calls) | draft (one Buffer draft of draftFolder, no dueAt) | live (schedules each slot's reel). slots: one reel per slot on its days; the workbook's slot column names it. readyBy is what Instinct is asked for; the pickup window runs start-cutoff, then the slot is SKIPPED (never posted late). Morning reels only on the days without a themed carousel (Tue, Thu, Sat, Sun). Only Mir changes mode and draftFolder. Times are UK local (Europe/London). The Drive folder and log file IDs are GitHub Actions variables, never in this repo.",
   "mode": "live",
   "channel": { "id": "6b1ebae4ce80d47a499e1423", "service": "instagram" },
-  "slot": "evening",
-  "time": "20:42",
-  "window": { "start": "19:30", "cutoff": "20:25" },
+  "slots": [
+    { "slot": "morning", "days": ["Tue", "Thu", "Sat", "Sun"], "time": "06:21", "readyBy": "04:00", "window": { "start": "04:05", "cutoff": "06:05" } },
+    { "slot": "evening", "days": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"], "time": "20:42", "readyBy": "20:25", "window": { "start": "19:30", "cutoff": "20:25" } }
+  ],
   "draftFolder": null
 }

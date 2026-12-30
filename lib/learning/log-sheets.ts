@@ -1,7 +1,8 @@
-/** The `insights` and `brief` sheets of the Excel log: merging our rows into what is there (pure). */
+/** The `insights`, `brief` and `schedule` sheets of the Excel log: merging our rows into what is there (pure). */
 import { excelSerialToDate, readSheet, XlsxError } from "@/lib/reels/xlsx";
 import { BRIEF_HEADER, type BriefRow } from "./brief";
 import { INSIGHT_HEADER, type InsightRow } from "./insights";
+import { SCHEDULE, SCHEDULE_HEADER, scheduleSheet, type ScheduleRow } from "./schedule";
 import { checkOnlyOurs, sheetNames, writeSheets, type NewSheet } from "./xlsx-write";
 
 export const INSIGHTS = "insights";
@@ -46,8 +47,11 @@ export interface SheetResult {
   note?: string;
 }
 
-/** The new workbook. One sheet that can't be written doesn't stop the other. */
-export function updateLog(xlsx: Buffer, o: { insights: readonly InsightRow[] | null; brief: BriefRow | null }): { bytes: Buffer | null; insights: SheetResult; brief: SheetResult } {
+/** The new workbook. One sheet that can't be written doesn't stop the others. */
+export function updateLog(
+  xlsx: Buffer,
+  o: { insights: readonly InsightRow[] | null; brief: BriefRow | null; schedule?: readonly ScheduleRow[] | null },
+): { bytes: Buffer | null; insights: SheetResult; brief: SheetResult; schedule: SheetResult } {
   const sheets: NewSheet[] = [];
   const one = (name: string, header: readonly string[], merge: ((old: string[][]) => string[][]) | null): SheetResult => {
     if (!merge) return { status: "nothing to write", rows: 0 };
@@ -63,8 +67,11 @@ export function updateLog(xlsx: Buffer, o: { insights: readonly InsightRow[] | n
   const { insights: ins, brief: b } = o;
   const insights = one(INSIGHTS, INSIGHT_HEADER, ins ? (old) => mergeInsights(old, ins) : null);
   const brief = one(BRIEF, BRIEF_HEADER, b ? (old) => mergeBrief(old, b) : null);
-  if (!sheets.length) return { bytes: null, insights, brief };
+  // Replaced whole every night: the old rows are only read to make sure the sheet is ours.
+  const sch = o.schedule;
+  const schedule = one(SCHEDULE, SCHEDULE_HEADER, sch?.length ? () => scheduleSheet(sch) : null);
+  if (!sheets.length) return { bytes: null, insights, brief, schedule };
   const bytes = writeSheets(xlsx, sheets);
   checkOnlyOurs(xlsx, bytes, sheets.map((s) => s.name));
-  return { bytes, insights, brief };
+  return { bytes, insights, brief, schedule };
 }

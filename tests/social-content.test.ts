@@ -54,6 +54,15 @@ describe("config", () => {
     expect(errs({ ...SOCIAL, channels: [{ id: "a", service: "instagram" }, { id: "a", service: "tiktok" }] })).toMatch(/unique/);
     expect(errs({ ...SOCIAL, channels: [{ id: "a", service: "instagram" }, { id: "b", service: "tiktok" }] })).toBe("");
   });
+
+  it("needs the themed carousel's weekdays: three carousels a week with the Friday recap", () => {
+    const errs = (c: unknown) => validateSocialConfig(c).errors.join();
+    expect(SOCIAL.dailyDays).toEqual(["Mon", "Wed"]);
+    expect(errs({ ...SOCIAL, dailyDays: [] })).toMatch(/dailyDays/);
+    expect(errs({ ...SOCIAL, dailyDays: ["Monday"] })).toMatch(/dailyDays/);
+    expect(errs({ ...SOCIAL, dailyDays: ["Mon", "Mon"] })).toMatch(/dailyDays/);
+    expect(errs({ ...SOCIAL, dailyDays: undefined })).toMatch(/dailyDays/);
+  });
 });
 
 describe("cover headline", () => {
@@ -282,14 +291,17 @@ describe("UK schedule (GMT/BST)", () => {
     expect(ukToUtc(2026, 10, 25, 6, 21).toISOString()).toBe("2026-10-25T06:21:00.000Z"); // first GMT morning
   });
 
-  it("lists slots with stable ids; the recap only on Fridays", () => {
-    const s = slotsBetween(new Date("2026-12-17T23:00:00Z"), new Date("2026-12-19T00:00:00Z"), SOCIAL);
-    expect(s.map((x) => x.id)).toEqual(["daily-2026-12-18-0621", "weekly-2026-12-18"]);
-    expect(s[1].at.toISOString()).toBe("2026-12-18T10:41:00.000Z");
+  it("lists slots with stable ids: themed carousel Mon + Wed, the recap only on Fridays", () => {
+    const s = slotsBetween(new Date("2026-12-13T23:00:00Z"), new Date("2026-12-21T00:00:00Z"), SOCIAL);
+    expect(s.map((x) => x.id)).toEqual(["daily-2026-12-14-0621", "daily-2026-12-16-0621", "weekly-2026-12-18"]);
+    expect(s[2].at.toISOString()).toBe("2026-12-18T10:41:00.000Z");
+    const fixture = { daily: ["06:21"], dailyDays: ["Tue" as const], weekly: { weekday: "Fri" as const, time: "10:41" } };
+    expect(slotsBetween(new Date("2026-12-13T23:00:00Z"), new Date("2026-12-21T00:00:00Z"), fixture).map((x) => x.id)).toEqual(["daily-2026-12-15-0621", "weekly-2026-12-18"]);
   });
 
   it("round-trips ids for skip-post and rejects ids that aren't slots", () => {
-    expect(slotFromId("daily-2026-07-14-0621", SOCIAL)?.at.toISOString()).toBe("2026-07-14T05:21:00.000Z");
+    expect(slotFromId("daily-2026-07-15-0621", SOCIAL)?.at.toISOString()).toBe("2026-07-15T05:21:00.000Z");
+    expect(slotFromId("daily-2026-07-14-0621", SOCIAL)).toBeNull(); // a Tuesday: no themed carousel
     expect(slotFromId("weekly-2026-12-18", SOCIAL)?.kind).toBe("weekly");
     expect(slotFromId("weekly-2026-12-17", SOCIAL)).toBeNull(); // a Thursday
     expect(slotFromId("daily-2026-12-18-0900", SOCIAL)).toBeNull();

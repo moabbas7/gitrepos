@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { REELS, reelsDecision, type RunInfo } from "../cron/src/plan";
 import { applyMigrations, sqliteDb } from "@/lib/db/sqlite";
 import { ReelBuffer, reelPostInput, type BufferPost, type ReelBufferLike, type ReelChannel } from "@/lib/reels/buffer-video";
-import { parseReelsConfig, type ReelsConfig } from "@/lib/reels/config";
+import { parseReelsConfig, slotByName, slotNow, slotsOn, type ReelsConfig } from "@/lib/reels/config";
 import { downloadLog, downloadReel, FOLDER_MIME, jwtAssertion, parseServiceAccountKey, XLSX_MIME, type DriveFile, type DriveLike } from "@/lib/reels/drive";
 import { getRow, sha256, slotRows } from "@/lib/reels/journal";
 import { inspectMp4 } from "@/lib/reels/mp4";
@@ -216,53 +216,81 @@ describe("mp4 check", () => {
 // time + config
 // ---------------------------------------------------------------------------
 
-const CFG: ReelsConfig = parseReelsConfig(JSON.parse(readFileSync("config/reels.json", "utf8")));
+/** Fixture config (never the real file's mode): both slots as in config/reels.json. */
+const RAW_CFG = {
+  mode: "dry-run",
+  channel: { id: "6b1ebae4ce80d47a499e1423", service: "instagram" },
+  slots: [
+    { slot: "evening", days: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"], time: "20:42", readyBy: "20:25", window: { start: "19:30", cutoff: "20:25" } },
+    { slot: "morning", days: ["Tue", "Thu", "Sat", "Sun"], time: "06:21", readyBy: "04:00", window: { start: "04:05", cutoff: "06:05" } },
+  ],
+  draftFolder: null,
+};
+const CFG: ReelsConfig = parseReelsConfig(RAW_CFG);
+const EVENING = slotByName(CFG, "evening")!;
+const MORNING = slotByName(CFG, "morning")!;
+const DAYNUM: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
 
 describe("timing (UK, GMT and BST)", () => {
   it("publishes at 20:42 UK on the row's date", () => {
-    expect(dueAt("2026-12-15", CFG).toISOString()).toBe("2026-12-15T20:42:00.000Z");
-    expect(dueAt("2026-07-15", CFG).toISOString()).toBe("2026-07-15T19:42:00.000Z");
-    expect(cutoffAt("2027-03-28", CFG).toISOString()).toBe("2027-03-28T19:25:00.000Z"); // first BST day
+    expect(dueAt("2026-12-15", EVENING).toISOString()).toBe("2026-12-15T20:42:00.000Z");
+    expect(dueAt("2026-07-15", EVENING).toISOString()).toBe("2026-07-15T19:42:00.000Z");
+    expect(cutoffAt("2027-03-28", EVENING).toISOString()).toBe("2027-03-28T19:25:00.000Z"); // first BST day
   });
 
   it("window is 19:30–20:25 UK; 20:20 is the last tick before the cutoff", () => {
-    expect(inWindow(new Date("2026-12-15T19:29:00Z"), CFG)).toBe(false);
-    expect(inWindow(new Date("2026-12-15T19:30:00Z"), CFG)).toBe(true);
-    expect(inWindow(new Date("2026-12-15T20:25:00Z"), CFG)).toBe(false);
-    expect(inWindow(new Date("2026-07-15T18:30:00Z"), CFG)).toBe(true);
-    expect(lastTickBeforeCutoff(new Date("2026-12-15T20:10:00Z"), CFG)).toBe(false);
-    expect(lastTickBeforeCutoff(new Date("2026-12-15T20:20:00Z"), CFG)).toBe(true);
+    expect(inWindow(new Date("2026-12-15T19:29:00Z"), EVENING)).toBe(false);
+    expect(inWindow(new Date("2026-12-15T19:30:00Z"), EVENING)).toBe(true);
+    expect(inWindow(new Date("2026-12-15T20:25:00Z"), EVENING)).toBe(false);
+    expect(inWindow(new Date("2026-07-15T18:30:00Z"), EVENING)).toBe(true);
+    expect(lastTickBeforeCutoff(new Date("2026-12-15T20:10:00Z"), EVENING)).toBe(false);
+    expect(lastTickBeforeCutoff(new Date("2026-12-15T20:20:00Z"), EVENING)).toBe(true);
     expect(ukDate(new Date("2026-07-15T23:30:00Z"))).toBe("2026-07-16");
+  });
+
+  it("morning: 04:05–06:05 UK pickup, 06:21 publish, only Tue/Thu/Sat/Sun", () => {
+    expect(dueAt("2026-12-15", MORNING).toISOString()).toBe("2026-12-15T06:21:00.000Z");
+    expect(dueAt("2026-07-14", MORNING).toISOString()).toBe("2026-07-14T05:21:00.000Z");
+    expect(slotNow(CFG, new Date("2026-12-15T04:04:00Z"))).toBeNull(); // Tue, before the window
+    expect(slotNow(CFG, new Date("2026-12-15T04:05:00Z"))?.slot).toBe("morning");
+    expect(slotNow(CFG, new Date("2026-12-15T06:15:00Z"))?.slot).toBe("morning"); // grace after the cutoff
+    expect(slotNow(CFG, new Date("2026-12-16T05:00:00Z"))).toBeNull(); // Wed: carousel day, no morning reel
+    expect(slotNow(CFG, new Date("2026-12-16T19:45:00Z"))?.slot).toBe("evening");
+    expect(slotsOn(CFG, "2026-12-14").map((s) => s.slot)).toEqual(["evening"]); // Mon
+    expect(slotsOn(CFG, "2026-12-19").map((s) => s.slot)).toEqual(["morning", "evening"]); // Sat
+    expect(lastTickBeforeCutoff(new Date("2026-12-15T05:55:00Z"), MORNING)).toBe(true);
   });
 });
 
 describe("config/reels.json", () => {
-  it("defaults to dry-run, Instagram only, and matches the cron Worker", () => {
-    const fixture = parseReelsConfig({
-      mode: "dry-run",
-      channel: { id: "6b1ebae4ce80d47a499e1423", service: "instagram" },
-      slot: "evening",
-      time: "20:42",
-      window: { start: "19:30", cutoff: "20:25" },
-      draftFolder: null,
-    });
-    expect(fixture.mode).toBe("dry-run");
-    expect(fixture.channel).toEqual({ id: "6b1ebae4ce80d47a499e1423", service: "instagram" });
-    expect(fixture.draftFolder).toBeNull();
-    expect({ slot: fixture.slot, time: fixture.time, window: fixture.window }).toEqual({ slot: REELS.slot, time: REELS.time, window: REELS.window });
-  });
-
-  it("the real config keeps the Instagram channel, 20:42 and 19:30–20:25 in step with the cron Worker", () => {
+  it("parses slots in time order", () => {
+    expect(CFG.slots.map((s) => s.slot)).toEqual(["morning", "evening"]);
     expect(CFG.channel).toEqual({ id: "6b1ebae4ce80d47a499e1423", service: "instagram" });
-    expect(readFileSync("cron/src/index.ts", "utf8")).toContain("reelsConfig.channel.id");
-    expect({ slot: CFG.slot, time: CFG.time, window: CFG.window }).toEqual({ slot: REELS.slot, time: "20:42", window: { start: "19:30", cutoff: "20:25" } });
-    expect({ time: REELS.time, window: REELS.window }).toEqual({ time: CFG.time, window: CFG.window });
+    expect(CFG.draftFolder).toBeNull();
   });
 
-  it("rejects unknown modes and bad times", () => {
-    expect(() => parseReelsConfig({ ...CFG, mode: "publish" })).toThrow(/mode/);
-    expect(() => parseReelsConfig({ ...CFG, window: { start: "20:30", cutoff: "20:25" } })).toThrow(/window/);
-    expect(() => parseReelsConfig({ ...CFG, draftFolder: "gitrepos_insta_000" })).toThrow(/fixture/);
+  it("the real config's slots (not its mode) are in step with the cron Worker", () => {
+    const real = parseReelsConfig(JSON.parse(readFileSync("config/reels.json", "utf8")));
+    expect(real.channel).toEqual({ id: "6b1ebae4ce80d47a499e1423", service: "instagram" });
+    expect(readFileSync("cron/src/index.ts", "utf8")).toContain("reelsConfig.channel.id");
+    const plain = (x: readonly { slot: string; days: readonly (string | number)[]; time: string; readyBy: string; window: { start: string; cutoff: string } }[]) =>
+      x.map((s) => ({ slot: s.slot, days: s.days.map((d) => (typeof d === "number" ? d : DAYNUM[d])).sort(), time: s.time, readyBy: s.readyBy, window: { ...s.window } })).sort((a, b) => a.time.localeCompare(b.time));
+    expect(plain(REELS.slots)).toEqual(plain(real.slots));
+    expect(plain(CFG.slots)).toEqual(plain(real.slots));
+    expect(slotByName(real, "evening")).toMatchObject({ time: "20:42", readyBy: "20:25", window: { start: "19:30", cutoff: "20:25" } });
+    expect(slotByName(real, "morning")).toMatchObject({ days: ["Tue", "Thu", "Sat", "Sun"], time: "06:21", readyBy: "04:00", window: { start: "04:05", cutoff: "06:05" } });
+  });
+
+  it("rejects unknown modes, bad times, bad days and overlapping slots", () => {
+    const evening = RAW_CFG.slots[0];
+    expect(() => parseReelsConfig({ ...RAW_CFG, mode: "publish" })).toThrow(/mode/);
+    expect(() => parseReelsConfig({ ...RAW_CFG, slots: [{ ...evening, window: { start: "20:30", cutoff: "20:25" } }] })).toThrow(/window/);
+    expect(() => parseReelsConfig({ ...RAW_CFG, slots: [{ ...evening, readyBy: "20:30" }] })).toThrow(/readyBy/);
+    expect(() => parseReelsConfig({ ...RAW_CFG, slots: [{ ...evening, days: ["Monday"] }] })).toThrow(/days/);
+    expect(() => parseReelsConfig({ ...RAW_CFG, slots: [evening, { ...evening }] })).toThrow(/unique/);
+    expect(() => parseReelsConfig({ ...RAW_CFG, slots: [evening, { ...RAW_CFG.slots[1], time: "19:40", window: { start: "19:00", cutoff: "19:35" } }] })).toThrow(/window starts before/);
+    expect(() => parseReelsConfig({ ...RAW_CFG, slots: [] })).toThrow(/slots/);
+    expect(() => parseReelsConfig({ ...RAW_CFG, draftFolder: "gitrepos_insta_000" })).toThrow(/fixture/);
   });
 
   it("the repo holds no Drive IDs (they are Actions variables)", () => {
@@ -396,6 +424,34 @@ describe("pickup window and cutoff", () => {
   });
 });
 
+describe("morning slot (Tue, Thu, Sat, Sun)", () => {
+  const morning = (over = {}) => logRow({ folder: "gitrepos_insta_002", slot: "morning", ready_at_utc: "2026-12-15T03:50:00Z", ...over });
+
+  it("schedules the morning reel for 06:21 UK and journals it as slot morning; the evening slot is separate", async () => {
+    const buffer = fakeBuffer();
+    const t = setup({ mode: "live", now: "2026-12-15T04:10:00Z", buffer, rows: [FIXTURE, morning(), logRow()] });
+    expect(await runReels(t.deps)).toEqual({ failed: false, outcome: "SCHEDULED" });
+    expect(buffer.inputs[0]).toMatchObject({ dueAt: "2026-12-15T06:21:00.000Z" });
+    expect(await slotRows(t.db, "2026-12-15", "morning", "live")).toMatchObject([{ folder: "gitrepos_insta_002", status: "SCHEDULED" }]);
+    expect(await slotRows(t.db, "2026-12-15", "evening", "live")).toEqual([]);
+  });
+
+  it("nothing READY by 06:05: SKIPPED at the cutoff, never posted late", async () => {
+    const t = setup({ now: "2026-12-15T05:55:00Z", rows: [FIXTURE, logRow()] });
+    expect((await runReels(t.deps)).outcome).toBe("SKIPPED");
+    expect(t.slept).toEqual([10 * 60_000]);
+    expect(await slotRows(t.db, "2026-12-15", "morning", "dry-run")).toMatchObject([{ folder: "none:2026-12-15:morning", status: "SKIPPED", note: "no READY row by the 06:05 cutoff" }]);
+    const late = setup({ mode: "live", now: "2026-12-15T06:08:00Z", buffer: fakeBuffer(), rows: [FIXTURE, morning()] });
+    expect((await runReels(late.deps)).outcome).toBe("SKIPPED (after cutoff)");
+  });
+
+  it("no morning slot on a carousel day: a morning row on Wednesday is only reported", async () => {
+    const t = setup({ now: "2026-12-16T05:00:00Z", rows: [FIXTURE, morning({ date_uk: "2026-12-16" })] });
+    expect((await runReels(t.deps)).outcome).toMatch(/^report only/);
+    expect(await slotRows(t.db, "2026-12-16", "morning", "dry-run")).toEqual([]);
+  });
+});
+
 describe("live", () => {
   it("schedules the reel for 20:42 UK with automatic publishing, journals it, and rebuilds /latest", async () => {
     const buffer = fakeBuffer();
@@ -511,14 +567,7 @@ describe("live", () => {
 
 describe("draft", () => {
   it("needs the approved draftFolder", async () => {
-    const fixture: ReelsConfig = {
-      mode: "draft",
-      channel: { id: "6b1ebae4ce80d47a499e1423", service: "instagram" },
-      slot: "evening",
-      time: "20:42",
-      window: { start: "19:30", cutoff: "20:25" },
-      draftFolder: null,
-    };
+    const fixture: ReelsConfig = { ...CFG, mode: "draft", draftFolder: null };
     const t = setup({ mode: "draft", now: "2026-12-15T12:00:00Z", buffer: fakeBuffer(), cfg: fixture });
     expect(await runReels(t.deps)).toEqual({ failed: true, outcome: "no draftFolder" });
   });
@@ -638,6 +687,14 @@ describe("cron Worker reels dispatch", () => {
     expect(reelsDecision(at("2026-12-15T19:40:00Z"), [], true).dispatch).toBe(false);
     expect(reelsDecision(at("2026-12-15T19:40:00Z"), [run("in_progress")], false).dispatch).toBe(false);
     expect(reelsDecision(at("2026-12-15T19:40:00Z"), [run("completed")], false).dispatch).toBe(true);
+  });
+
+  it("dispatches 04:05–06:00 UK on Tue/Thu/Sat/Sun only (morning)", () => {
+    const ticks = ["03:55", "04:05", "04:15", "05:55", "06:05"];
+    expect(ticks.map((t) => reelsDecision(at(`2026-12-15T${t}:00Z`), [], false).dispatch)).toEqual([false, true, true, true, false]); // Tue
+    expect(reelsDecision(at("2026-12-16T04:15:00Z"), [], false).dispatch).toBe(false); // Wed
+    expect(reelsDecision(at("2026-12-19T04:15:00Z"), [], false).reason).toMatch(/^morning/); // Sat
+    expect(reelsDecision(at("2026-07-14T03:05:00Z"), [], false).dispatch).toBe(true); // 04:05 BST Tue
   });
 });
 

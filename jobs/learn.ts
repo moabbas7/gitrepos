@@ -11,7 +11,7 @@
  * D1 credentials, optional CF_ANALYTICS_TOKEN (Account Analytics: Read). The repo and its logs are
  * public: only counts and statuses are printed, all through redact().
  */
-import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CHANNELS } from "@/lib/channels/config";
 import { briefPart } from "@/lib/competitors/part";
@@ -24,6 +24,7 @@ import { driveToken, parseServiceAccountKey } from "@/lib/reels/drive";
 import { redact, registerSecret } from "@/lib/reels/redact";
 import { SITE_URL } from "@/lib/site";
 import { BufferClient } from "@/lib/social/buffer";
+import { parseReelsConfig } from "@/lib/reels/config";
 import { SOCIAL } from "@/lib/social/config";
 import { config } from "./lib/config"; // loads .env.local for local runs
 import { openJobDb } from "./lib/db";
@@ -56,6 +57,7 @@ function deps(db: LearnDeps["db"], dryRun: boolean): LearnDeps {
     visits: analytics && config.cfAccountId ? (at) => latestVisits({ account: config.cfAccountId, token: analytics, host: new URL(SITE_URL).host, now: at }) : null,
     ideas: (themes) => reelIdeas(db, new GitHub(), now(), themes),
     competitors: (day) => briefPart(db, day),
+    plan: { social: SOCIAL, reels: parseReelsConfig(JSON.parse(readFileSync("config/reels.json", "utf8"))) },
   };
 }
 

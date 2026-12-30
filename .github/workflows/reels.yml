@@ -1,10 +1,11 @@
 name: reels (Instagram reels via Buffer)
 
-# Picks up today's evening reel from Instinct's private Drive folder and, depending on the mode in
-# config/reels.json (dry-run | draft | live, default dry-run; only Mir changes it), validates it,
-# makes the one approved Buffer draft, or schedules it for 20:42 UK. Journal: D1 reels_journal.
+# Picks up the open slot's reel (evening every day, morning on Tue/Thu/Sat/Sun; config/reels.json
+# slots) from Instinct's private Drive folder and, depending on the mode in config/reels.json
+# (dry-run | draft | live, default dry-run; only Mir changes it), validates it, makes the one
+# approved Buffer draft, or schedules it for 20:42 / 06:21 UK. Journal: D1 reels_journal.
 # Rules: lib/reels/run.ts. Dispatched by the gitrepos-cron Worker every 10 minutes in the
-# 19:30–20:25 UK pickup window; no GitHub cron.
+# 19:30–20:25 and 04:05–06:05 UK pickup windows; no GitHub cron.
 #
 # Manual dry run (Actions -> reels -> Run workflow, dry_run ticked): reads the log and today's
 # reel, reports what it finds, makes no Buffer calls. Outside the window it records nothing.

@@ -16,8 +16,10 @@ export interface HashtagRule {
 export interface SocialConfig {
   handle: string;
   timezone: string;
-  /** UK local "HH:MM" times. */
+  /** UK local "HH:MM" times of the daily themed carousel. */
   daily: string[];
+  /** UK weekdays the daily themed carousel runs on (the others have none). */
+  dailyDays: ("Mon" | "Tue" | "Wed" | "Thu" | "Fri" | "Sat" | "Sun")[];
   weekly: { weekday: "Mon" | "Tue" | "Wed" | "Thu" | "Fri" | "Sat" | "Sun"; time: string };
   repeatDays: number;
   /** Exact repo count per carousel (never fewer: the slot is skipped instead). */
@@ -46,6 +48,9 @@ export function validateSocialConfig(raw: unknown): { config: SocialConfig | nul
   if (typeof c.handle !== "string" || !/^[a-z0-9._]+$/.test(c.handle)) errors.push("handle must be an Instagram handle without @");
   if (c.timezone !== "Europe/London") errors.push("timezone must be Europe/London");
   if (!Array.isArray(c.daily) || !c.daily.length || !c.daily.every((t) => TIME.test(t))) errors.push("daily must be HH:MM times");
+  if (!Array.isArray(c.dailyDays) || !c.dailyDays.length || !c.dailyDays.every((d) => ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].includes(d)) || new Set(c.dailyDays).size !== c.dailyDays.length) {
+    errors.push("dailyDays must be unique weekdays (Mon..Sun)");
+  }
   if (!c.weekly || !TIME.test(c.weekly.time ?? "") || !["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].includes(c.weekly.weekday)) {
     errors.push("weekly needs a weekday (Mon..Sun) and an HH:MM time");
   }

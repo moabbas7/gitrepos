@@ -8,6 +8,11 @@ vi.mock("../config/channels.json", () => ({
   default: { tiktok: { mode: "live", handle: "gitrepos.si", id: null, maxImages: 35 }, youtube: { mode: "live", handle: "gitrepos_si", id: null, categoryId: "28", maxPer24h: 2 } },
 }));
 vi.mock("../config/learning.json", () => ({ default: { learning: "on" } }));
+// Fixed modes, never the real files' (only Mir changes those).
+vi.mock("../config/reels.json", async (original) => ({ default: { ...(await original<{ default: object }>()).default, mode: "live" } }));
+vi.mock("../config/launches.json", async (original) => ({ default: { ...(await original<{ default: object }>()).default, mode: "dry-run" } }));
+vi.mock("../config/story.json", async (original) => ({ default: { ...(await original<{ default: object }>()).default, mode: "dry-run" } }));
+vi.mock("../config/longform.json", async (original) => ({ default: { ...(await original<{ default: object }>()).default, mode: "dry-run" } }));
 vi.mock("../config/competitors.json", () => ({ default: { competitors: "on", accounts: ["a.demo", "b.demo"], posts: 12, site: "https://demo.test/" } }));
 import worker, { tick, type Env } from "../cron/src/index";
 
@@ -104,6 +109,40 @@ describe("/health", () => {
     });
     expect(h.alerts).toContain("youtube gitrepos_insta_012: NEEDS_REVIEW: only a reminder");
     expect(h.alerts.join()).not.toMatch(/unreadable|tiktok/);
+  });
+});
+
+describe("/health: morning and evening reels side by side", () => {
+  it("shows each slot's Instagram, TikTok and YouTube status, and a skipped Short with its reason", async () => {
+    const now = new Date("2026-12-22T08:00:00Z"); // Tuesday
+    vi.useFakeTimers({ now, toFake: ["Date"] });
+    network(now);
+    const { db, env: e } = env();
+    await insertRow(db, { folder: "gitrepos_insta_011", channelId: IG, mode: "live", dateUk: "2026-12-22", slot: "morning", status: "PUBLISHED", slotAt: "2026-12-22T06:21:00.000Z", captionSha256: "x" }, now);
+    for (const [channel, status, note] of [["tiktok", "PUBLISHED", null], ["youtube", "SKIPPED", "2 Shorts already within 24 h of this one (limit 2 per 24 h): x0 at 2026-12-21T20:42Z, x1 at 2026-12-22T00:10Z"]] as const) {
+      const key = { id: `gitrepos_insta_011:${channel}`, mode: "live" as const };
+      await claimExtra(db, "channel_posts", { ...key, post_id: "gitrepos_insta_011", channel, kind: "reel", date_uk: "2026-12-22", slot_at: "2026-12-22T06:21:00.000Z" }, now);
+      await updateExtra(db, "channel_posts", key, { status, note }, now);
+    }
+    const h = (await (await worker.fetch(new Request("https://w/health"), e)).json()) as { alerts: string[]; reels: { line: string; today: Record<string, unknown> } };
+    expect(h.reels.line).toBe("mode live · 2026-12-22 morning: PUBLISHED (gitrepos_insta_011) · evening: no entry yet");
+    expect(h.reels.today.morning).toMatchObject({ publish: "06:21 UK", readyBy: "04:00 UK", folder: "gitrepos_insta_011", instagram: { status: "PUBLISHED" }, tiktok: { status: "PUBLISHED" }, youtube: { status: "SKIPPED", note: expect.stringMatching(/2 Shorts already/) } });
+    expect(h.reels.today.evening).toMatchObject({ publish: "20:42 UK", readyBy: "20:25 UK", instagram: "no entry yet", youtube: "no post yet" });
+    expect(h.alerts.join("\n")).toMatch(/youtube gitrepos_insta_011: not posted: 2 Shorts already within 24 h/);
+
+    vi.useFakeTimers({ now: new Date("2026-12-23T08:00:00Z"), toFake: ["Date"] }); // Wednesday
+    const w = (await (await worker.fetch(new Request("https://w/health"), e)).json()) as { reels: { today: Record<string, unknown> } };
+    expect(w.reels.today.morning).toBe("no morning reel today");
+  });
+
+  it("dispatches reels.yml in the morning window on Tuesday, not on Wednesday", async () => {
+    const { env: e } = env();
+    let d = network(new Date("2026-12-22T04:20:00Z"));
+    await tick(e, new Date("2026-12-22T04:20:00Z"));
+    expect(d).toContain("reels.yml");
+    d = network(new Date("2026-12-23T04:20:00Z"));
+    await tick(e, new Date("2026-12-23T04:20:00Z"));
+    expect(d).not.toContain("reels.yml");
   });
 });
 

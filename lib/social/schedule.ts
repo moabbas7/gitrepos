@@ -79,7 +79,7 @@ export interface Slot {
 }
 
 /** All slots with `from <= at < to`, in time order. */
-export function slotsBetween(from: Date, to: Date, cfg: Pick<SocialConfig, "daily" | "weekly">): Slot[] {
+export function slotsBetween(from: Date, to: Date, cfg: Pick<SocialConfig, "daily" | "dailyDays" | "weekly">): Slot[] {
   const out: Slot[] = [];
   // Walk UK calendar days from the day before `from` to the day after `to`.
   for (let t = from.getTime() - DAY; t <= to.getTime() + DAY; t += DAY) {
@@ -91,7 +91,7 @@ export function slotsBetween(from: Date, to: Date, cfg: Pick<SocialConfig, "dail
       const id = kind === "daily" ? `daily-${day}-${hhmm.replace(":", "")}` : `weekly-${day}`;
       if (at >= from && at < to && !out.some((s) => s.id === id)) out.push({ id, kind, at, ukDay: day });
     };
-    for (const hhmm of cfg.daily) add("daily", hhmm);
+    if (cfg.dailyDays.includes(p.weekday)) for (const hhmm of cfg.daily) add("daily", hhmm);
     if (p.weekday === cfg.weekly.weekday) add("weekly", cfg.weekly.time);
   }
   return out.sort((a, b) => a.at.getTime() - b.at.getTime());
@@ -147,7 +147,7 @@ export function ukDay(d: Date): string {
  * A slot from its id (for skip-post on a slot that isn't generated yet). Null if the id isn't a
  * real slot of this schedule.
  */
-export function slotFromId(id: string, cfg: Pick<SocialConfig, "daily" | "weekly">): Slot | null {
+export function slotFromId(id: string, cfg: Pick<SocialConfig, "daily" | "dailyDays" | "weekly">): Slot | null {
   const m = /^(daily|weekly)-(\d{4})-(\d{2})-(\d{2})(?:-(\d{2})(\d{2}))?$/.exec(id);
   if (!m) return null;
   const [, kind, y, mo, d, hh, mm] = m;
@@ -155,7 +155,8 @@ export function slotFromId(id: string, cfg: Pick<SocialConfig, "daily" | "weekly
   const at = (h: number, min: number) => ukToUtc(Number(y), Number(mo), Number(d), h, min);
   if (kind === "daily") {
     if (!hh || !cfg.daily.includes(`${hh}:${mm}`)) return null;
-    return { id, kind: "daily", at: at(Number(hh), Number(mm)), ukDay: day };
+    const slot: Slot = { id, kind: "daily", at: at(Number(hh), Number(mm)), ukDay: day };
+    return cfg.dailyDays.includes(ukParts(slot.at).weekday) ? slot : null;
   }
   if (hh) return null;
   const [wh, wm] = cfg.weekly.time.split(":").map(Number);

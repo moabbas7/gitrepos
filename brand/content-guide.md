@@ -1,6 +1,6 @@
 # @gitrepos.si content guide
 
-This guide covers the automated posts: carousels, launch posts (§7) and the promo Story (§8). The code enforces every **must** below (`lib/social/caption.ts`, `lib/social/themes.ts`, `lib/launches/`, tested). Tunable lists such as hashtags and the content filter live in `config/social.json`.
+This guide covers the automated posts: carousels, launch posts (§7) and the promo Story (§8). **Carousels: three a week** — the daily themed carousel on Monday and Wednesday at 06:21 UK, and the Friday 10:41 recap. No carousel on Tuesday, Thursday, Saturday or Sunday; those days get a second reel at 06:21 instead (the evening reel at 20:42 runs every day). Launch posts come on top, only when there is real news. The code enforces every **must** below (`lib/social/caption.ts`, `lib/social/themes.ts`, `lib/launches/`, tested). Tunable lists such as hashtags and the content filter live in `config/social.json`.
 
 ## 1. Voice
 
@@ -32,7 +32,7 @@ Want your repo or product promoted next? DM us now.
 #opensource #github #tag3 #tag4 #tag5
 ```
 
-0. **Repo count (must):** the daily (06:21 UK) features **exactly 5 repos**. The Friday 10:41 recap features **exactly 10**. It is never 3 or 4: if there aren't enough safe repos (after topping a daily up from the week list), the slot is skipped and logged. The safety rules are never relaxed.
+0. **Repo count (must):** the daily themed carousel (Mon + Wed 06:21 UK) features **exactly 5 repos**. The Friday 10:41 recap features **exactly 10**. It is never 3 or 4: if there aren't enough safe repos (after topping a daily up from the week list), the slot is skipped and logged. The safety rules are never relaxed.
 1. **Hook (must):** a short, punchy phrase of **2–7 words ending in a colon** (theme days: 3–10 words, see §6). It says what the post is about, not "Check this out:".
    - Good: "The repos developers starred overnight:", "Four tools that read your code for you:", "This week's biggest climbers:".
    - The first repo sentence follows the colon on the same line, like the reference.
@@ -94,9 +94,9 @@ Want your repo or product promoted next? DM us now.
 - **Repos without a usable summary:** no AI summary, and a description that is under 4 words or mostly characters our fonts can't draw.
 - **Recent repos:** a repo posted in the last 14 days, except in the Friday recap. A repo is never used twice on the same day.
 
-## 6. Daily themes (06:21)
+## 6. Daily themes (Monday and Wednesday 06:21)
 
-One theme a day, in this order, never the same one two days running. Once enough posts can be compared, themes that do well come up more often (README, "Auto-learn loop"); every rule below still applies. Topics, words, hooks and exclusions are in `config/themes.json`. The Friday 10:41 recap has no theme.
+One theme per themed carousel (Monday and Wednesday), in this order, never the same one twice in a row. Once enough posts can be compared, themes that do well come up more often (README, "Auto-learn loop"); every rule below still applies. Topics, words, hooks and exclusions are in `config/themes.json`. The Friday 10:41 recap has no theme.
 
 1. Trending today · 2. Claude, plugins & MCP · 3. Free alternatives to paid apps · 4. Make money & side hustles · 5. AI agents, self-hosted & dev tools · 6. ChatGPT & Meta AI · 7. Hidden gems · 8. Build your own X · 9. Automate your work · 10. Learn to code & career · 11. Design & UI · 12. Privacy & security · 13. Mac & iPhone apps · 14. Games & game engines · 15. Ethical hacking & security
 

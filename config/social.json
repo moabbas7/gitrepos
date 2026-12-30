@@ -1,8 +1,9 @@
 {
-  "$comment": "Automated Instagram/TikTok carousels. See brand/content-guide.md. contentFilter (+ contentFilterExceptions) also applies to the whole website (lib/site-data/hidden.ts). Times are UK local (Europe/London, follows GMT/BST).",
+  "$comment": "Automated Instagram/TikTok carousels. See brand/content-guide.md. Three a week: the daily themed carousel (daily times) only on dailyDays (Mon, Wed), plus the weekly recap (Fri 10:41). contentFilter (+ contentFilterExceptions) also applies to the whole website (lib/site-data/hidden.ts). Times are UK local (Europe/London, follows GMT/BST).",
   "handle": "gitrepos.si",
   "timezone": "Europe/London",
   "daily": ["06:21"],
+  "dailyDays": ["Mon", "Wed"],
   "weekly": { "weekday": "Fri", "time": "10:41" },
   "repeatDays": 14,
   "repos": { "daily": 5, "weekly": 10 },

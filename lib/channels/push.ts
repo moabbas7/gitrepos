@@ -12,7 +12,7 @@ import { createOnce, settleRow, type PostCheck } from "@/lib/extras/push";
 import { claimExtra, getExtra, openExtras, reclaimable, updateExtra, type ChannelRow, type ExtrasStatus } from "@/lib/extras/store";
 import type { ReelBuffer } from "@/lib/reels/buffer-video";
 import { redact } from "@/lib/reels/redact";
-import { BufferError, verifyPost, type Asset } from "@/lib/social/buffer";
+import { BufferError, verifyPost, type Asset, type BufferPost } from "@/lib/social/buffer";
 import { ukDay } from "@/lib/social/schedule";
 import { CHANNEL_NAMES, type ChannelName, type ChannelsConfig } from "./config";
 import { channelProblem, organisationChannels, pickChannel, type FoundChannel } from "./resolve";
@@ -35,6 +35,8 @@ export interface ChannelDeps {
   /** The channel in Buffer (looked up once per run); throws unless there is exactly one match. */
   find: (name: ChannelName) => Promise<FoundChannel>;
   report: (line: string) => void;
+  /** Posts on the YouTube channel that aren't Shorts sent through Buffer (long-form uploads). */
+  notShort?: (p: BufferPost) => boolean;
 }
 
 /** `find` for a run: the organisation's channels are read once, on first use. */
@@ -116,22 +118,56 @@ export function channelCheck(buffer: ReelBuffer, channel: ChannelName, want: { d
   };
 }
 
-/** Would one more post at `due` put more than `max` posts inside any 24 hours? */
+/**
+ * Would one more post at `due` put more than `max` posts inside any 24 hours? The window is strictly
+ * under 24 h: posts exactly a day apart (the daily 20:42 rhythm) never count together.
+ */
 export function exceedsDailyMax(times: readonly number[], due: number, max: number): boolean {
   const all = [...times, due];
-  return all.some((start) => start <= due && due - start <= DAY && all.filter((t) => t >= start && t - start <= DAY).length > max);
+  return all.some((start) => start <= due && due - start < DAY && all.filter((t) => t >= start && t - start < DAY).length > max);
 }
 
+export interface LimitOptions {
+  /** Posts on the channel that are not Buffer Shorts (e.g. long-form videos uploaded through the YouTube API). */
+  ignore?: (p: BufferPost) => boolean;
+  /** Notes for the run log (e.g. a limit reading from Buffer that was not usable). */
+  report?: (line: string) => void;
+}
+
+/** Long-form videos (uploaded with the YouTube API, not through Buffer) never count as Shorts. */
+export function longformFilter(youtubeIds: readonly string[]): (p: BufferPost) => boolean {
+  const ids = youtubeIds.filter((x) => x.length >= 6);
+  return (p) => ids.some((id) => (p.externalLink ?? "").includes(id) || (p.text ?? "").includes(id));
+}
+
+/** longformFilter from the long-form journal; matches nothing if the table can't be read. */
+export async function longformUploads(db: Db): Promise<(p: BufferPost) => boolean> {
+  try {
+    const rows = await db.all<{ youtube_id: string }>("SELECT DISTINCT youtube_id FROM longform_videos WHERE youtube_id IS NOT NULL");
+    return longformFilter(rows.map((r) => r.youtube_id));
+  } catch {
+    return () => false;
+  }
+}
+
+const at = (ms: number) => new Date(ms).toISOString().slice(0, 16) + "Z";
+
 /** Why a post at `dueAt` would break the channel's daily limit, or null. Throws if Buffer can't be asked. */
-export async function limitProblem(buffer: ReelBuffer, ch: FoundChannel, channel: ChannelName, dueAt: Date, cfg: ChannelsConfig): Promise<string | null> {
+export async function limitProblem(buffer: ReelBuffer, ch: FoundChannel, channel: ChannelName, dueAt: Date, cfg: ChannelsConfig, o: LimitOptions = {}): Promise<string | null> {
   if (channel === "youtube") {
-    // Everything on the channel counts, also Shorts added in Buffer by hand.
-    const near = await buffer.listPosts(ch.organizationId, ch.id, {
-      status: ["scheduled", "sending", "sent"],
-      dueAt: { start: new Date(dueAt.getTime() - DAY).toISOString(), end: new Date(dueAt.getTime() + DAY).toISOString() },
-    });
-    const times = near.map((p) => Date.parse(p.dueAt ?? "")).filter(Number.isFinite);
-    if (exceedsDailyMax(times, dueAt.getTime(), cfg.youtube.maxPer24h)) return `there are already ${times.length} Shorts within 24 h of this one (limit ${cfg.youtube.maxPer24h} per 24 h)`;
+    // Everything Buffer has on the channel counts, also Shorts added in Buffer by hand; long-form
+    // uploads (o.ignore) don't.
+    const near = (
+      await buffer.listPosts(ch.organizationId, ch.id, {
+        status: ["scheduled", "sending", "sent"],
+        dueAt: { start: new Date(dueAt.getTime() - DAY).toISOString(), end: new Date(dueAt.getTime() + DAY).toISOString() },
+      })
+    ).filter((p) => !o.ignore?.(p));
+    const counted = near.map((p) => ({ id: p.id, t: Date.parse(p.dueAt ?? "") })).filter((x) => Number.isFinite(x.t));
+    if (exceedsDailyMax(counted.map((x) => x.t), dueAt.getTime(), cfg.youtube.maxPer24h)) {
+      const inside = counted.filter((x) => Math.abs(x.t - dueAt.getTime()) < DAY);
+      return `${cfg.youtube.maxPer24h} Shorts already within 24 h of this one (limit ${cfg.youtube.maxPer24h} per 24 h): ${inside.map((x) => `${x.id} at ${at(x.t)}`).join(", ")}`;
+    }
   }
   const r = await buffer.client.gql<{ dailyPostingLimits: { channelId: string; isAtLimit: boolean; limit: number | null; scheduled: number; sent: number }[] }>(
     "query($input: DailyPostingLimitsInput!) { dailyPostingLimits(input: $input) { channelId isAtLimit limit scheduled sent } }",
@@ -139,8 +175,17 @@ export async function limitProblem(buffer: ReelBuffer, ch: FoundChannel, channel
   );
   const l = r.dailyPostingLimits.find((x) => x.channelId === ch.id);
   if (!l) throw new Error(`Buffer gave no posting limit for the ${channel} channel`);
-  return l.isAtLimit ? `Buffer's daily limit is reached (${l.sent} sent + ${l.scheduled} scheduled, limit ${l.limit})` : null;
+  // Only a real number counts: Buffer has answered "at limit" with limit 0 and nothing used (Dec 2026).
+  if (!l.isAtLimit) return null;
+  if (!l.limit || l.limit <= 0 || l.sent + l.scheduled < l.limit) {
+    o.report?.(`- ${channel}: Buffer gave no usable daily limit (isAtLimit with ${l.sent} sent + ${l.scheduled} scheduled, limit ${l.limit}); counted ourselves`);
+    return null;
+  }
+  return `Buffer's daily limit is reached (${l.sent} sent + ${l.scheduled} scheduled, limit ${l.limit})`;
 }
+
+/** Buffer refused a create call because of a posting limit (not, say, a title-length limit). */
+export const isLimitRefusal = (note: string | null) => /refused/i.test(note ?? "") && /(posting|daily|post|shorts?|upload)s? limit|limit (is |was )?reached|reached (the |your |its )?(daily )?(posting )?limit|too many (posts|shorts|uploads)/i.test(note ?? "");
 
 /** Waits until every asset is ready, asking about all of them at once. */
 async function waitAll(buffer: ReelBuffer, organizationId: string, assets: readonly Asset[], sleep: ChannelDeps["sleep"], maxWaitMs = 480_000): Promise<void> {
@@ -238,7 +283,7 @@ export async function sendToChannel(d: ChannelDeps, post: ChannelPost): Promise<
     const c = await post.build();
     const problem = channelProblem(ch) ?? contentProblem(channel, c);
     if (problem) throw new Error(problem);
-    const limit = await limitProblem(d.buffer, ch, channel, post.slotAt, d.cfg);
+    const limit = await limitProblem(d.buffer, ch, channel, post.slotAt, d.cfg, { ignore: d.notShort, report: d.report });
     if (limit) {
       await updateExtra(d.db, TABLE, key, { status: "SKIPPED", note: limit }, d.now());
       return done("SKIPPED", limit, false);
@@ -253,6 +298,11 @@ export async function sendToChannel(d: ChannelDeps, post: ChannelPost): Promise<
     return finish("FAILED", msg(e));
   }
   const r = await createOnce(d.buffer!, input, check, () => updateExtra(d.db, TABLE, key, { status: "IN_FLIGHT" }, d.now()));
+  // Buffer's own posting limit: not posted on purpose, and not retried.
+  if (channel === "youtube" && r.status === "FAILED" && isLimitRefusal(r.note)) {
+    await updateExtra(d.db, TABLE, key, { status: "SKIPPED", note: r.note ? redact(r.note) : null }, d.now());
+    return done("SKIPPED", r.note, false);
+  }
   return finish(r.status, r.note, r.id);
 }
 

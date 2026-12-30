@@ -8,6 +8,9 @@ import type { InsightRow } from "@/lib/learning/insights";
 import { mergeBrief, mergeInsights, updateLog } from "@/lib/learning/log-sheets";
 import { driveLogFile, writeLog, type LogFile } from "@/lib/learning/log-write";
 import { reportLines, runLearning, type LearnDeps } from "@/lib/learning/run";
+import { SCHEDULE_HEADER, scheduleBriefLine, scheduleRows } from "@/lib/learning/schedule";
+import { parseReelsConfig } from "@/lib/reels/config";
+import { insertPost } from "@/lib/social/store";
 import { listBackups, loadBackup, pruneBackups, saveBackup } from "@/lib/learning/store";
 import { cellText, checkOnlyOurs, sheetNames, writeSheets } from "@/lib/learning/xlsx-write";
 import { XLSX_MIME } from "@/lib/reels/drive";
@@ -262,6 +265,57 @@ describe("Drive calls", () => {
   });
 });
 
+/** Fixtures (never the real config files): carousels Mon + Wed 06:21 and Fri 10:41, morning reels Tue/Thu/Sat/Sun. */
+const SOCIAL_PLAN = { daily: ["06:21"], dailyDays: ["Mon", "Wed"] as ("Mon" | "Wed")[], weekly: { weekday: "Fri" as const, time: "10:41" } };
+const REELS_PLAN = parseReelsConfig({
+  mode: "dry-run",
+  channel: { id: "6b1ebae4ce80d47a499e1423", service: "instagram" },
+  slots: [
+    { slot: "morning", days: ["Tue", "Thu", "Sat", "Sun"], time: "06:21", readyBy: "04:00", window: { start: "04:05", cutoff: "06:05" } },
+    { slot: "evening", days: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"], time: "20:42", readyBy: "20:25", window: { start: "19:30", cutoff: "20:25" } },
+  ],
+  draftFolder: null,
+});
+
+describe("the schedule sheet", () => {
+  it("one row per UK day for the next 14 days: carousels, reels wanted, slots and ready-by times", () => {
+    const r = scheduleRows(new Date("2026-12-28T02:00:00Z"), SOCIAL_PLAN, REELS_PLAN, [{ id: "daily-2026-12-28-0621", theme: "hidden-gems" }]);
+    expect(r).toHaveLength(14);
+    expect(r.map((x) => x.date_uk)).toEqual(Array.from({ length: 14 }, (_, i) => new Date(Date.parse("2026-12-28") + i * 86_400_000).toISOString().slice(0, 10)));
+    expect(r.slice(0, 7)).toEqual([
+      { date_uk: "2026-12-28", weekday: "Monday", carousel: "yes 06:21 (theme: Hidden gems)", launch_possible: "yes", reels_wanted: "1", reel_slots: "20:42 evening", ready_by: "20:25" },
+      { date_uk: "2026-12-29", weekday: "Tuesday", carousel: "no", launch_possible: "yes", reels_wanted: "2", reel_slots: "06:21 morning, 20:42 evening", ready_by: "04:00, 20:25" },
+      { date_uk: "2026-12-30", weekday: "Wednesday", carousel: "yes 06:21 (theme: tbd)", launch_possible: "yes", reels_wanted: "1", reel_slots: "20:42 evening", ready_by: "20:25" },
+      { date_uk: "2026-12-31", weekday: "Thursday", carousel: "no", launch_possible: "yes", reels_wanted: "2", reel_slots: "06:21 morning, 20:42 evening", ready_by: "04:00, 20:25" },
+      { date_uk: "2027-01-01", weekday: "Friday", carousel: "yes 10:41 (weekly recap)", launch_possible: "yes", reels_wanted: "1", reel_slots: "20:42 evening", ready_by: "20:25" },
+      { date_uk: "2027-01-02", weekday: "Saturday", carousel: "no", launch_possible: "yes", reels_wanted: "2", reel_slots: "06:21 morning, 20:42 evening", ready_by: "04:00, 20:25" },
+      { date_uk: "2027-01-03", weekday: "Sunday", carousel: "no", launch_possible: "yes", reels_wanted: "2", reel_slots: "06:21 morning, 20:42 evening", ready_by: "04:00, 20:25" },
+    ]);
+    // Three carousels and eleven reels a week.
+    expect(r.slice(0, 7).filter((x) => x.carousel !== "no")).toHaveLength(3);
+    expect(r.slice(0, 7).reduce((n, x) => n + Number(x.reels_wanted), 0)).toBe(11);
+    expect(scheduleBriefLine(r)).toBe("TODAY (Monday): 1 reel wanted (20:42 evening ready by 20:25). The next 14 days are in the schedule sheet.");
+    expect(scheduleBriefLine(r.slice(1))).toMatch(/^TODAY \(Tuesday\): 2 reels wanted \(06:21 morning ready by 04:00, 20:42 evening ready by 20:25\)/);
+    // BST: still UK days and UK times.
+    expect(scheduleRows(new Date("2027-07-05T23:30:00Z"), SOCIAL_PLAN, REELS_PLAN, [])[0]).toMatchObject({ date_uk: "2027-07-06", weekday: "Tuesday", reels_wanted: "2" });
+  });
+
+  it("is replaced whole each night, never touching the reels sheet", () => {
+    const old = book({ schedule: row(1, [...SCHEDULE_HEADER]) + row(2, ["2026-01-01", "Thursday", "no", "yes", "2", "x", "y"]) });
+    const fresh = scheduleRows(new Date("2026-12-28T02:00:00Z"), SOCIAL_PLAN, REELS_PLAN, []);
+    const u = updateLog(old, { insights: null, brief: null, schedule: fresh });
+    expect(u.schedule).toEqual({ status: "written", rows: 14 });
+    const got = rows(u.bytes!, "schedule");
+    expect(got[0]).toEqual([...SCHEDULE_HEADER]);
+    expect(got.slice(1).map((x) => x[0])).toEqual(fresh.map((x) => x.date_uk));
+    expect(rows(u.bytes!, "reels")).toEqual(rows(old, "reels"));
+    expect(unzip(u.bytes!).get("xl/worksheets/sheet1.xml")!.equals(unzip(old).get("xl/worksheets/sheet1.xml")!)).toBe(true);
+    // Someone else's "schedule" sheet is left alone.
+    const theirs = updateLog(book({ schedule: row(1, ["my", "plan"]) }), { insights: null, brief: null, schedule: fresh });
+    expect(theirs).toMatchObject({ bytes: null, schedule: { status: "failed", note: expect.stringMatching(/left alone/) } });
+  });
+});
+
 describe("in the nightly run", () => {
   const deps = (db: LearnDeps["db"], log: LogFile, over: Partial<LearnDeps> = {}): LearnDeps => ({ db, cfg: { learning: "on" }, now: () => new Date("2027-03-01T02:00:00Z"), sleep: async () => {}, dryRun: false, buffer: { channels: async () => [], gql: async () => ({}) as never }, channels: { instagram: "ig" }, log, visits: null, ideas: async () => [{ repo: "a/idea", what: "IDEA TEXT", theme: "hidden-gems", gained7d: 5 }], ...over });
   const fresh = () => {
@@ -277,6 +331,24 @@ describe("in the nightly run", () => {
     expect([r.report.insightsSheet, r.report.briefSheet]).toEqual(["written (0 rows)", "written (1 rows)"]);
     expect(rows(f.st.bytes, "brief")[1][2]).toContain("IDEA TEXT");
     expect(reportLines(r, false).join("\n") + JSON.stringify(r.report)).not.toMatch(/IDEA TEXT|a\/idea/);
+  });
+
+  it("writes the schedule sheet with known themes, and puts today's reels at the top of the brief", async () => {
+    const db = fresh();
+    await insertPost(db, { id: "daily-2027-03-03-0621", kind: "daily", slotAt: new Date("2027-03-03T06:21:00Z"), status: "generated", meta: { theme: "hidden-gems" } }, new Date("2027-03-01T01:00:00Z"));
+    const f = fakeFile(book());
+    const r = await runLearning(deps(db, f.file, { plan: { social: SOCIAL_PLAN, reels: REELS_PLAN } }));
+    expect(f.st.writes).toBe(1);
+    expect(r.report.scheduleSheet).toBe("written (14 rows)");
+    expect(reportLines(r, false).join("\n")).toContain("**schedule sheet:** written (14 rows)");
+    const sched = rows(f.st.bytes, "schedule");
+    expect(sched[1].slice(0, 3)).toEqual(["2027-03-01", "Monday", "yes 06:21 (theme: tbd)"]);
+    expect(sched[3].slice(0, 3)).toEqual(["2027-03-03", "Wednesday", "yes 06:21 (theme: Hidden gems)"]);
+    expect(rows(f.st.bytes, "brief")[1][2]).toMatch(/^TODAY \(Monday\): 1 reel wanted/);
+    expect(sheetNames(f.st.bytes)).toEqual(["reels", "notes", "insights", "brief", "schedule"]);
+    // Without a plan the sheet isn't written.
+    const g = fakeFile(book());
+    expect((await runLearning(deps(fresh(), g.file))).report.scheduleSheet).toBe("not configured");
   });
 
   it("a file that keeps changing is flagged, and the report is still saved", async () => {

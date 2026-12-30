@@ -1,7 +1,7 @@
 /**
  * The nightly learning run (jobs/learn.ts): collect -> score -> learn -> sheets -> report.
  * Each part stands alone: one that fails becomes a problem in the report (and an alert on /health),
- * and the rest still runs. It only writes learn_* tables and the insights and brief sheets.
+ * and the rest still runs. It only writes learn_* tables and the insights, brief and schedule sheets.
  * dry run: everything is read and computed, nothing is written.
  */
 import type { Db } from "@/lib/db/types";
@@ -15,6 +15,10 @@ import { sentPosts, toLearnPost } from "./features";
 import { insightRows, type InsightRow } from "./insights";
 import { LEARN_DAYS, nextWeights, platformStats, units, weightChanges, type WeightRow } from "./learn";
 import { updateLog, type SheetResult } from "./log-sheets";
+import { SCHEDULE_DAYS, scheduleBriefLine, scheduleRows, type ScheduleRow } from "./schedule";
+import type { ReelsConfig } from "@/lib/reels/config";
+import type { SocialConfig } from "@/lib/social/config";
+import { postsBetween } from "@/lib/social/store";
 import { writeLog, type LogFile } from "./log-write";
 import { COLLECT_DAYS, fetchMetrics } from "./metrics";
 import { scoreAll } from "./score";
@@ -42,6 +46,8 @@ export interface LearnDeps {
   ideas: (themes: string[]) => Promise<TopicIdea[]>;
   /** The Competitors text of the day (written by jobs/competitors.ts), or null. */
   competitors?: (day: string) => Promise<string | null>;
+  /** Carousel and reel schedules for the schedule sheet; without them that sheet isn't written. */
+  plan?: { social: Pick<SocialConfig, "daily" | "dailyDays" | "weekly">; reels: Pick<ReelsConfig, "slots"> };
 }
 
 export interface ThemeScore {
@@ -61,6 +67,7 @@ export interface PublicReport {
   weightsChanged: { what: string; from: number; to: number; why: string }[];
   insightsSheet: string;
   briefSheet: string;
+  scheduleSheet: string;
   visits: string;
   /** Each one is an alert on /health. */
   problems: string[];
@@ -88,7 +95,7 @@ export async function runLearning(d: LearnDeps): Promise<LearnResult> {
       return null;
     }
   };
-  const r: PublicReport = { day, learning: d.cfg.learning, steering: false, coverage: {}, themes: {}, weightsChanged: [], insightsSheet: "not written", briefSheet: "not written", visits: "off (no CF_ANALYTICS_TOKEN)", problems };
+  const r: PublicReport = { day, learning: d.cfg.learning, steering: false, coverage: {}, themes: {}, weightsChanged: [], insightsSheet: "not written", briefSheet: "not written", scheduleSheet: "not written", visits: "off (no CF_ANALYTICS_TOKEN)", problems };
 
   // 1-2. Collect the metrics and tag every post.
   const fresh =
@@ -150,12 +157,21 @@ export async function runLearning(d: LearnDeps): Promise<LearnResult> {
   const ideas = (await attempt("reel topics", () => d.ideas(ideaThemes(posts, now, THEMES.map((t) => t.id).filter((t) => t !== TRENDING))))) ?? [];
   // Its own step with its own /health section: a failure there is never a problem of this run.
   const competitors = (await d.competitors?.(day).catch(() => null)) ?? null;
-  const brief: BriefRow = buildBrief({ day, now, posts, ideas, competitors });
+  // 6b. The next 14 days: carousels (with the theme once generated) and the reels wanted.
+  const plan = d.plan;
+  const schedule: ScheduleRow[] | null = plan
+    ? await attempt("schedule", async () => {
+        const known = (await postsBetween(d.db, new Date(now.getTime() - DAY), new Date(now.getTime() + (SCHEDULE_DAYS + 1) * DAY))).map((p) => ({ id: p.id, theme: typeof p.meta.theme === "string" ? p.meta.theme : null }));
+        return scheduleRows(now, plan.social, plan.reels, known);
+      })
+    : null;
+  if (!plan) r.scheduleSheet = "not configured";
+  const brief: BriefRow = buildBrief({ day, now, posts, ideas, competitors, schedule: schedule ? scheduleBriefLine(schedule) : null });
   await attempt("Excel log", async () => {
     if (!d.log) throw new Error("GDRIVE_SA_KEY, GDRIVE_REELS_FOLDER_ID and GDRIVE_REELS_LOG_FILE_ID must be set");
     const say = (s: SheetResult, done: string) => (s.status === "written" ? `${done} (${s.rows} rows)` : s.status);
     let last: ReturnType<typeof updateLog> | null = null;
-    const build = (current: Buffer) => (last = updateLog(current, { insights, brief })).bytes;
+    const build = (current: Buffer) => (last = updateLog(current, { insights, brief, schedule })).bytes;
     let done = "written";
     if (d.dryRun) {
       const v = await d.log.version();
@@ -166,7 +182,7 @@ export async function runLearning(d: LearnDeps): Promise<LearnResult> {
       const w = await writeLog({ file: d.log, build, backup: (id, b) => saveBackup(d.db, id, b), dropBackup: (id) => dropBackup(d.db, id), now: d.now, sleep: d.sleep });
       if (w.warning) problems.push(`Excel log: ${w.warning}`);
       if (w.status === "gave up") {
-        r.insightsSheet = r.briefSheet = "gave up";
+        r.insightsSheet = r.briefSheet = r.scheduleSheet = "gave up";
         throw new Error(`it kept changing while we tried to write, gave up after ${w.tries} tries`);
       }
       await pruneBackups(d.db);
@@ -175,7 +191,8 @@ export async function runLearning(d: LearnDeps): Promise<LearnResult> {
     if (!l) return;
     r.insightsSheet = say(l.insights, done);
     r.briefSheet = say(l.brief, done);
-    for (const s of [l.insights, l.brief]) if (s.note) problems.push(redact(`Excel log: ${s.note}`).slice(0, 300));
+    if (plan) r.scheduleSheet = say(l.schedule, done);
+    for (const s of [l.insights, l.brief, l.schedule]) if (s.note) problems.push(redact(`Excel log: ${s.note}`).slice(0, 300));
   });
 
   // 8. Report.
@@ -200,6 +217,7 @@ export function reportLines(x: LearnResult, dryRun: boolean): string[] {
     `- **Weights changed:** ${r.weightsChanged.map((w) => `${w.what} ${w.from} → ${w.to} (${w.why})`).join("; ") || "none"}`,
     `- **insights sheet:** ${r.insightsSheet}`,
     `- **brief sheet:** ${r.briefSheet}`,
+    `- **schedule sheet:** ${r.scheduleSheet}`,
     `- **/latest visits:** ${r.visits}`,
     ...(r.problems.length ? ["", "**Problems**", "", ...r.problems.map((p) => `- ${p}`)] : []),
   ];

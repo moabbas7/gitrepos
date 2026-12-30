@@ -1,5 +1,4 @@
 /** TikTok and YouTube (lib/channels) against a fake Buffer: lookup, copy, limits, sending once, read-back, independence. */
-import { readFileSync } from "node:fs";
 import sharp from "sharp";
 import { beforeAll, describe, expect, it } from "vitest";
 import channelsJson from "@/config/channels.json";
@@ -7,7 +6,7 @@ import { parseChannelsConfig, type ChannelName, type ChannelsConfig } from "@/li
 import { channelText, LINKS_LINE, wholeWords, withLinksLine } from "@/lib/channels/copy";
 import { runDraftTest } from "@/lib/channels/draft-test";
 import { selectSlides } from "@/lib/channels/media";
-import { channelFinder, channelRow, exceedsDailyMax, removeFromChannels, settleChannels, type ChannelDeps } from "@/lib/channels/push";
+import { channelFinder, channelRow, exceedsDailyMax, isLimitRefusal, removeFromChannels, settleChannels, type ChannelDeps } from "@/lib/channels/push";
 import { matchesHandle } from "@/lib/channels/resolve";
 import { runCarouselChannels, runLaunchChannels, runReelChannels } from "@/lib/channels/run";
 import { applyMigrations, sqliteDb } from "@/lib/db/sqlite";
@@ -26,7 +25,16 @@ import { skipPost } from "../jobs/social";
 const MIN = 60_000;
 const IG = "aaaaaaaaaaaaaaaaaaaaaaaa";
 const IDS = { tiktok: "bbbbbbbbbbbbbbbbbbbbbbbb", youtube: "cccccccccccccccccccccccc" } as const;
-const REELS = parseReelsConfig(JSON.parse(readFileSync("config/reels.json", "utf8")));
+/** Fixture reels config (never the real file's mode): morning Tue/Thu/Sat/Sun, evening daily. */
+const REELS = parseReelsConfig({
+  mode: "live",
+  channel: { id: IG, service: "instagram" },
+  slots: [
+    { slot: "morning", days: ["Tue", "Thu", "Sat", "Sun"], time: "06:21", readyBy: "04:00", window: { start: "04:05", cutoff: "06:05" } },
+    { slot: "evening", days: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"], time: "20:42", readyBy: "20:25", window: { start: "19:30", cutoff: "20:25" } },
+  ],
+  draftFolder: null,
+});
 const config = (tiktok: "draft" | "live", youtube: "draft" | "live"): ChannelsConfig => ({
   tiktok: { mode: tiktok, handle: "gitrepos.si", id: null, maxImages: 35 },
   youtube: { mode: youtube, handle: "gitrepos_si", id: null, categoryId: "28", maxPer24h: 2 },
@@ -41,11 +49,13 @@ type Input = { channelId: string; text: string; dueAt?: string; saveToDraft?: bo
 interface Options {
   channels?: Record<string, unknown>[];
   /** Per channel id: what the create call does. */
-  create?: Record<string, "reject" | "timeout" | "timeout-created">;
+  create?: Record<string, "reject" | "limit" | "timeout" | "timeout-created">;
   stored?: Partial<Post>;
   uploadFails?: number;
   deleteFails?: boolean;
   atLimit?: string[];
+  /** What dailyPostingLimits reports for a channel in atLimit (default: 1 sent + 1 scheduled, limit 2). */
+  limitReading?: { limit: number | null; sent: number; scheduled: number };
   limitDown?: boolean;
 }
 
@@ -75,7 +85,7 @@ function fakeBuffer(o: Options = {}) {
     if (query.includes("dailyPostingLimits")) {
       if (o.limitDown) return new Response("down", { status: 503 });
       const id = variables.input.channelIds[0];
-      return ok({ dailyPostingLimits: [{ channelId: id, isAtLimit: !!o.atLimit?.includes(id), limit: 2, scheduled: 1, sent: 1 }] });
+      return ok({ dailyPostingLimits: [{ channelId: id, isAtLimit: !!o.atLimit?.includes(id), ...(o.limitReading ?? { limit: 2, scheduled: 1, sent: 1 }) }] });
     }
     if (query.includes("assets(input")) return ok({ assets: { edges: variables.input.ids.map((id: string) => ({ node: { id, status: "ready" } })) } });
     if (query.includes("createPost")) {
@@ -84,6 +94,7 @@ function fakeBuffer(o: Options = {}) {
       const how = o.create?.[i.channelId];
       if (how === "timeout") throw new Error("timed out");
       if (how === "reject") return ok({ createPost: { __typename: "InvalidInputError", message: "no" } });
+      if (how === "limit") return ok({ createPost: { __typename: "LimitReachedError", message: "You have reached the daily posting limit for this channel" } });
       const id = `p${inputs.length}`;
       posts.set(id, {
         id,
@@ -112,7 +123,7 @@ function fakeBuffer(o: Options = {}) {
     }
     return ok({ post: posts.get(variables.input.id) ?? null });
   };
-  const add = (channelId: string, dueAt: string, status = "sent") => posts.set(`x${posts.size}`, { id: `x${posts.size}`, channelId, text: "by hand", status, schedulingType: "automatic", dueAt, assets: [], metadata: {} });
+  const add = (channelId: string, dueAt: string, status = "sent", over: Partial<Post> = {}) => posts.set(`x${posts.size}`, { id: `x${posts.size}`, channelId, text: "by hand", status, schedulingType: "automatic", dueAt, assets: [], metadata: {}, ...over });
   return { buffer: new ReelBuffer({ apiKey: "k", fetchImpl: fetchImpl as unknown as typeof fetch, sleep: async () => {} }), inputs, deleted, uploads, posts, add, calls: () => calls };
 }
 
@@ -259,11 +270,18 @@ describe("limits", () => {
     expect(exceedsDailyMax([], due, 2)).toBe(false);
     expect(exceedsDailyMax([t("2026-12-21T20:42:00Z")], due, 2)).toBe(false); // the daily rhythm
     expect(exceedsDailyMax([t("2026-12-21T20:42:00Z"), t("2026-12-23T20:42:00Z")], due, 2)).toBe(false);
-    expect(exceedsDailyMax([t("2026-12-21T20:42:00Z"), t("2026-12-22T10:00:00Z")], due, 2)).toBe(true);
+    expect(exceedsDailyMax([t("2026-12-21T21:00:00Z"), t("2026-12-22T10:00:00Z")], due, 2)).toBe(true);
     expect(exceedsDailyMax([t("2026-12-22T10:00:00Z"), t("2026-12-23T09:00:00Z")], due, 2)).toBe(true);
     expect(exceedsDailyMax([t("2026-12-20T20:42:00Z"), t("2026-12-21T10:00:00Z")], due, 2)).toBe(false);
     // Clocks go forward: yesterday's 20:42 was 23 hours ago, still only 2.
     expect(exceedsDailyMax([t("2027-03-27T20:42:00Z")], t("2027-03-28T19:42:00Z"), 2)).toBe(false);
+    // Exactly 24 h apart is not "within 24 h": yesterday 20:42 + today 06:21 + today 20:42 is fine.
+    expect(exceedsDailyMax([t("2026-12-21T20:42:00Z"), t("2026-12-22T06:21:00Z")], due, 2)).toBe(false);
+    // Saturday and Sunday both with a morning reel.
+    expect(exceedsDailyMax([t("2026-12-19T06:21:00Z"), t("2026-12-19T20:42:00Z")], t("2026-12-20T06:21:00Z"), 2)).toBe(false);
+    expect(exceedsDailyMax([t("2026-12-19T20:42:00Z"), t("2026-12-20T06:21:00Z")], t("2026-12-20T20:42:00Z"), 2)).toBe(false);
+    // A manual Short at noon already used one: the evening one would be a third.
+    expect(exceedsDailyMax([t("2026-12-22T06:21:00Z"), t("2026-12-22T12:00:00Z")], due, 2)).toBe(true);
   });
 
   it("keeps cover and CTA when a carousel has to be cut", () => {
@@ -543,11 +561,11 @@ describe("reels on YouTube and TikTok", () => {
 
   it("never posts a third Short within 24 h, or without knowing the count", async () => {
     const b = fakeBuffer();
-    b.add(IDS.youtube, "2026-12-21T20:42:00.000Z");
+    b.add(IDS.youtube, "2026-12-21T21:00:00.000Z");
     b.add(IDS.youtube, "2026-12-22T10:00:00.000Z", "scheduled");
     const s = await withReel(b, { cfg: config("draft", "live") });
     expect(await s.run()).toBe(1);
-    expect(await s.row("youtube")).toMatchObject({ status: "SKIPPED", note: expect.stringMatching(/already 2 Shorts/) });
+    expect(await s.row("youtube")).toMatchObject({ status: "SKIPPED", note: expect.stringMatching(/2 Shorts already within 24 h/) });
     const at = fakeBuffer({ atLimit: [IDS.youtube] });
     const l = await withReel(at, { cfg: config("draft", "live") });
     await l.run();
@@ -557,6 +575,63 @@ describe("reels on YouTube and TikTok", () => {
     await d.run();
     expect((await d.row("youtube"))!.status).toBe("FAILED");
     for (const x of [b, at, down]) expect([x.inputs.length, x.uploads.length]).toEqual([0, 0]);
+  });
+
+  it("long-form videos uploaded with the YouTube API never count as Shorts", async () => {
+    const b = fakeBuffer();
+    b.add(IDS.youtube, "2026-12-21T20:42:00.000Z");
+    b.add(IDS.youtube, "2026-12-22T10:00:00.000Z", "sent", { externalLink: "https://www.youtube.com/watch?v=LongForm123" });
+    const s = await withReel(b, { cfg: config("draft", "live") });
+    await s.db.run(
+      "INSERT INTO longform_videos (id, mode, week, publish_at, status, youtube_id, attempts, created_at, updated_at) VALUES ('longform-2026-12-20', 'live', '2026-12-20', '2026-12-20T17:00:00.000Z', 'PUBLIC', 'LongForm123', 1, '2026-12-19T10:00:00.000Z', '2026-12-20T17:00:00.000Z')",
+    );
+    expect(await s.run()).toBe(0);
+    expect((await s.row("youtube"))!.status).toBe("SCHEDULED");
+  });
+
+  it("ignores Buffer's meaningless limit 0, but respects a real limit and Buffer's own refusal", async () => {
+    const zero = fakeBuffer({ atLimit: [IDS.youtube], limitReading: { limit: 0, sent: 0, scheduled: 0 } });
+    const z = await withReel(zero, { cfg: config("draft", "live") });
+    expect(await z.run()).toBe(0);
+    expect((await z.row("youtube"))!.status).toBe("SCHEDULED");
+    expect(z.lines.join("\n")).toMatch(/no usable daily limit.*counted ourselves/);
+    const full = fakeBuffer({ atLimit: [IDS.youtube], limitReading: { limit: 2, sent: 2, scheduled: 0 } });
+    const f = await withReel(full, { cfg: config("draft", "live") });
+    expect(await f.run()).toBe(1);
+    expect(await f.row("youtube")).toMatchObject({ status: "SKIPPED", note: expect.stringMatching(/daily limit is reached \(2 sent/) });
+    const refused = fakeBuffer({ create: { [IDS.youtube]: "limit" } });
+    const r = await withReel(refused, { cfg: config("draft", "live") });
+    expect(await r.run()).toBe(1);
+    expect(await r.row("youtube")).toMatchObject({ status: "SKIPPED", note: expect.stringMatching(/refused.*daily posting limit/) });
+    expect(await r.run()).toBe(0); // not retried
+    expect(refused.inputs).toHaveLength(1);
+    expect(isLimitRefusal("Buffer refused it: LimitReachedError: You have reached the daily posting limit")).toBe(true);
+    expect(isLimitRefusal("Buffer refused it: InvalidInputError: title is over the 100 character limit")).toBe(false);
+  });
+
+  it("morning and evening reels both go to YouTube on a Tuesday; a manual Short skips the later one", async () => {
+    for (const manual of [false, true]) {
+      const b = fakeBuffer();
+      b.add(IDS.youtube, "2026-12-21T20:42:00.000Z"); // Monday's evening Short
+      const s = setup("2026-12-22T04:10:00Z", b, config("draft", "live"));
+      const base = { channelId: IG, mode: "live" as const, dateUk: "2026-12-22" };
+      await insertRow(s.db, { ...base, slot: "morning", folder: "gitrepos_insta_011", status: "SCHEDULED", slotAt: "2026-12-22T06:21:00.000Z", captionSha256: "x" }, s.clock.now);
+      expect(await runReelChannels(s.deps(), REELS, drive({ folder: "gitrepos_insta_011", slot: "morning" }))).toBe(0);
+      expect(await channelRow(s.db, "gitrepos_insta_011", "youtube")).toMatchObject({ status: "SCHEDULED", slot_at: "2026-12-22T06:21:00.000Z" });
+      s.clock.now = new Date("2026-12-22T19:40:00Z");
+      for (const p of b.posts.values()) if (p.dueAt === "2026-12-22T06:21:00.000Z") p.status = "sent"; // the morning Short went out
+      if (manual) b.add(IDS.youtube, "2026-12-22T12:00:00.000Z", "sent", { text: "by hand in Buffer" }); // added in Buffer by hand during the day
+      await insertRow(s.db, { ...base, slot: "evening", folder: "gitrepos_insta_012", status: "SCHEDULED", slotAt: "2026-12-22T20:42:00.000Z", captionSha256: "y" }, s.clock.now);
+      const bad = await runReelChannels(s.deps(), REELS, drive());
+      const yt = await channelRow(s.db, "gitrepos_insta_012", "youtube");
+      if (manual) {
+        expect(bad).toBe(1);
+        expect(yt).toMatchObject({ status: "SKIPPED", note: expect.stringMatching(/2 Shorts already within 24 h.*at 2026-12-22T06:21Z.*at 2026-12-22T12:00Z/) });
+      } else {
+        expect(bad).toBe(0);
+        expect(yt).toMatchObject({ status: "SCHEDULED", slot_at: "2026-12-22T20:42:00.000Z" });
+      }
+    }
   });
 
   it("deletes a Short that Buffer stored as private or as a normal video", async () => {
@@ -666,14 +741,16 @@ describe("cron Worker: TikTok and YouTube", () => {
 
   it("keeps asking for today's reel until every live channel is settled", () => {
     const now = at("2026-12-22T19:50:00Z");
-    const pending = (rows: ChannelPostRow[], live: ChannelName[] = ["tiktok", "youtube"]) => reelChannelsPending(now, rows, live, "2026-12-22");
-    const r = (channel: ChannelName, o: Partial<ChannelPostRow> = {}) => row({ channel, kind: "reel", status: "SCHEDULED", ...o });
+    const pending = (rows: ChannelPostRow[], live: ChannelName[] = ["tiktok", "youtube"]) => reelChannelsPending(now, rows, live, "2026-12-22T20:42:00.000Z");
+    const r = (channel: ChannelName, o: Partial<ChannelPostRow> = {}) => row({ channel, kind: "reel", status: "SCHEDULED", slot_at: "2026-12-22T20:42:00.000Z", ...o });
     expect(pending([], [])).toBe(false);
     expect(pending([r("tiktok")])).toBe(true);
     expect(pending([r("tiktok"), r("youtube")])).toBe(false);
     expect(pending([r("tiktok"), r("youtube", { status: "FAILED" })])).toBe(true);
     expect(pending([r("tiktok"), r("youtube", { status: "FAILED", attempts: 5 })])).toBe(false);
     expect(pending([r("tiktok"), r("youtube", { status: "NEEDS_REVIEW" })])).toBe(false);
+    // The morning reel's rows don't settle the evening slot.
+    expect(pending([r("tiktok", { slot_at: "2026-12-22T06:21:00.000Z" }), r("youtube", { slot_at: "2026-12-22T06:21:00.000Z" })])).toBe(true);
   });
 
   it("checks the metadata fields of live channels only", () => {
