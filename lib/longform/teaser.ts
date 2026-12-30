@@ -67,7 +67,7 @@ export async function prepareTeasers(d: TeaserDeps, row: Pick<VideoRow, "id" | "
 
 const check = (d: TeaserDeps, channel: TeaserChannel, dueAt: Date): PostCheck =>
   channel === "tiktok"
-    ? channelCheck(d.buffer!, "tiktok", { dueAt, media: 1, title: null })
+    ? channelCheck({ dueAt, media: 1 })
     : async (p) => {
         const basic = verifyPost(p, { dueAt, assets: 1 });
         if (basic) return basic;
@@ -89,7 +89,7 @@ async function send(d: TeaserDeps, t: TeaserRow, week: string): Promise<string> 
     return "SKIPPED: no free time left today";
   }
   const queued = await buffer.listPosts(ch.organizationId, ch.id, { status: ["scheduled"] });
-  const limit = queued.length >= QUEUE_MAX ? `Buffer's queue is full (${queued.length} posts)` : await limitProblem(buffer, ch, "tiktok", slot, d.channels);
+  const limit = queued.length >= QUEUE_MAX ? `Buffer's queue is full (${queued.length} posts)` : await limitProblem(buffer, ch, "tiktok", slot);
   if (limit) {
     await updateTeaser(d.db, t.id, { note: limit }, d.now(), t.status);
     return `waiting: ${limit}`;
@@ -97,7 +97,7 @@ async function send(d: TeaserDeps, t: TeaserRow, week: string): Promise<string> 
   const input =
     t.channel === "instagram"
       ? reelPostInput({ channelId: ch.id, text: t.caption, assetId: t.asset_id!, dueAt: slot })
-      : channelInput(ch, "tiktok", { text: t.caption, title: "", kind: "video", assetIds: [t.asset_id!] }, slot, d.channels);
+      : channelInput(ch, "tiktok", { text: t.caption, title: "", kind: "video", assetIds: [t.asset_id!] }, slot);
   // Only the run that moves the row on may create the post.
   let mine = false;
   const r = await createOnce(buffer, input, check(d, t.channel, slot), async () => {

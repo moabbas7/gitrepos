@@ -1,4 +1,8 @@
-/** TikTok and YouTube (lib/channels) against a fake Buffer: lookup, copy, limits, sending once, read-back, independence. */
+/**
+ * TikTok (lib/channels, against a fake Buffer) and YouTube Shorts (lib/channels/shorts.ts, against a
+ * fake YouTube API): lookup, copy, limits, sending once, read-back, refusals, catch-up, independence.
+ * Fixture configs only, never the real files' modes.
+ */
 import sharp from "sharp";
 import { beforeAll, describe, expect, it } from "vitest";
 import channelsJson from "@/config/channels.json";
@@ -6,11 +10,14 @@ import { parseChannelsConfig, type ChannelName, type ChannelsConfig } from "@/li
 import { channelText, LINKS_LINE, wholeWords, withLinksLine } from "@/lib/channels/copy";
 import { runDraftTest } from "@/lib/channels/draft-test";
 import { selectSlides } from "@/lib/channels/media";
-import { channelFinder, channelRow, exceedsDailyMax, isLimitRefusal, removeFromChannels, settleChannels, type ChannelDeps } from "@/lib/channels/push";
+import { channelFinder, channelRow, isDeterministicRefusal, removeFromChannels, settleChannels, type ChannelDeps } from "@/lib/channels/push";
+import { shortTag, type ShortsYoutube } from "@/lib/channels/shorts";
 import { matchesHandle } from "@/lib/channels/resolve";
-import { runCarouselChannels, runLaunchChannels, runReelChannels } from "@/lib/channels/run";
+import { catchUpShorts, runCarouselChannels, runLaunchChannels, runReelChannels } from "@/lib/channels/run";
 import { applyMigrations, sqliteDb } from "@/lib/db/sqlite";
-import { MAX_ATTEMPTS, STALE_MS } from "@/lib/extras/store";
+import { claimExtra, MAX_ATTEMPTS, STALE_MS, updateExtra } from "@/lib/extras/store";
+import type { InsertBody } from "@/lib/longform/meta";
+import { YoutubeError, type VideoState } from "@/lib/longform/youtube";
 import { ReelBuffer } from "@/lib/reels/buffer-video";
 import { parseReelsConfig } from "@/lib/reels/config";
 import { insertRow } from "@/lib/reels/journal";
@@ -19,7 +26,7 @@ import type { ReelsDeps } from "@/lib/reels/run";
 import { BUFFER_URL, BufferClient, UPLOAD_URL } from "@/lib/social/buffer";
 import { SOCIAL } from "@/lib/social/config";
 import { getPost, insertPost, postsBetween, updatePost } from "@/lib/social/store";
-import { bufferSchemaProblems, CHANNEL_MAX_ATTEMPTS, CHANNEL_STALE_MS, channelAlerts, reelChannelsPending, type ChannelPostRow } from "../cron/src/plan";
+import { bufferSchemaProblems, CHANNEL_MAX_ATTEMPTS, CHANNEL_STALE_MS, channelAlerts, newAlerts, reelChannelsPending, type ChannelPostRow } from "../cron/src/plan";
 import { skipPost } from "../jobs/social";
 
 const MIN = 60_000;
@@ -37,7 +44,7 @@ const REELS = parseReelsConfig({
 });
 const config = (tiktok: "draft" | "live", youtube: "draft" | "live"): ChannelsConfig => ({
   tiktok: { mode: tiktok, handle: "gitrepos.si", id: null, maxImages: 35 },
-  youtube: { mode: youtube, handle: "gitrepos_si", id: null, categoryId: "28", maxPer24h: 2 },
+  youtube: { mode: youtube, handle: "gitrepos_si", id: null, categoryId: "28", maxPerUkDay: 3 },
 });
 
 // ---------------------------------------------------------------------------
@@ -49,7 +56,7 @@ type Input = { channelId: string; text: string; dueAt?: string; saveToDraft?: bo
 interface Options {
   channels?: Record<string, unknown>[];
   /** Per channel id: what the create call does. */
-  create?: Record<string, "reject" | "limit" | "timeout" | "timeout-created">;
+  create?: Record<string, "reject" | "limit" | "plan" | "unexpected" | "timeout" | "timeout-created">;
   stored?: Partial<Post>;
   uploadFails?: number;
   deleteFails?: boolean;
@@ -95,6 +102,8 @@ function fakeBuffer(o: Options = {}) {
       if (how === "timeout") throw new Error("timed out");
       if (how === "reject") return ok({ createPost: { __typename: "InvalidInputError", message: "no" } });
       if (how === "limit") return ok({ createPost: { __typename: "LimitReachedError", message: "You have reached the daily posting limit for this channel" } });
+      if (how === "plan") return ok({ createPost: { __typename: "NotAvailableError", message: "Automatic publishing to YouTube is not available on the Free plan right now." } });
+      if (how === "unexpected") return ok({ createPost: { __typename: "UnexpectedError", message: "try again" } });
       const id = `p${inputs.length}`;
       posts.set(id, {
         id,
@@ -127,13 +136,64 @@ function fakeBuffer(o: Options = {}) {
   return { buffer: new ReelBuffer({ apiKey: "k", fetchImpl: fetchImpl as unknown as typeof fetch, sleep: async () => {} }), inputs, deleted, uploads, posts, add, calls: () => calls };
 }
 
-function setup(iso: string, b: ReturnType<typeof fakeBuffer>, cfg: ChannelsConfig) {
+// ---------------------------------------------------------------------------
+// Fake YouTube Data API (the calls lib/channels/shorts.ts makes)
+// ---------------------------------------------------------------------------
+
+interface YtOptions {
+  /** The channel the keys belong to. */
+  handle?: string;
+  /** What each upload does, in turn (default ok): refuse = HTTP 400, fail = stopped half way, unclear = arrived but no answer, lost = no answer and not there. */
+  upload?: ("ok" | "refuse" | "fail" | "unclear" | "lost")[];
+  /** Videos already on the channel. */
+  existing?: VideoState[];
+  /** YouTube can't be reached at all. */
+  down?: boolean;
+}
+
+function fakeYoutube(o: YtOptions = {}) {
+  const uploads: { body: InsertBody; size: number; bytes: Buffer }[] = [];
+  const videos = new Map((o.existing ?? []).map((v) => [v.id, v]));
+  let calls = 0;
+  const reach = () => {
+    calls++;
+    if (o.down) throw new YoutubeError("YouTube answered HTTP 503", 503);
+  };
+  const yt: ShortsYoutube = {
+    async checkChannel(handle) {
+      reach();
+      if ((o.handle ?? "gitrepos_si") !== handle) throw new YoutubeError(`the YouTube keys belong to @${o.handle}, not @${handle}`);
+    },
+    async findByTag(tag) {
+      reach();
+      return [...videos.values()].find((v) => v.tags.includes(tag)) ?? null;
+    },
+    async upload(body, size, read) {
+      reach();
+      uploads.push({ body, size, bytes: Buffer.from(await read(0, size)) });
+      const how = o.upload?.[uploads.length - 1] ?? "ok";
+      if (how === "refuse") return { kind: "failed", message: "YouTube answered HTTP 400 invalidVideoMetadata: The request metadata is invalid.", status: 400 };
+      if (how === "fail") return { kind: "failed", message: "the upload stopped at 0 of 0 MB (no progress)" };
+      if (how === "lost") return { kind: "unclear", message: "the whole file was sent, but no answer came back" };
+      const id = `vid${String(uploads.length).padStart(8, "0")}`;
+      videos.set(id, { id, title: body.snippet.title, tags: body.snippet.tags, privacy: body.status.privacyStatus, publishAt: body.status.publishAt ?? null, uploadStatus: "uploaded", reason: null, processing: "processing", seconds: 15 });
+      return how === "unclear" ? { kind: "unclear", message: "the whole file was sent, but no answer came back" } : { kind: "uploaded", id };
+    },
+    async videos(ids) {
+      reach();
+      return ids.flatMap((id) => (videos.has(id) ? [videos.get(id)!] : []));
+    },
+  };
+  return { yt, uploads, videos, calls: () => calls };
+}
+
+function setup(iso: string, b: ReturnType<typeof fakeBuffer>, cfg: ChannelsConfig, y: ReturnType<typeof fakeYoutube> | null = fakeYoutube()) {
   const db = sqliteDb();
   applyMigrations(db);
   const clock = { now: new Date(iso) };
   const lines: string[] = [];
   /** A new run: channels are looked up again. */
-  const deps = (c = cfg): ChannelDeps => ({ db, now: () => clock.now, sleep: async () => {}, buffer: b.buffer, cfg: c, find: channelFinder(b.buffer, c, IG), report: (l) => void lines.push(l) });
+  const deps = (c = cfg): ChannelDeps => ({ db, now: () => clock.now, sleep: async () => {}, buffer: b.buffer, youtube: y?.yt ?? null, cfg: c, find: channelFinder(b.buffer, c, IG), report: (l) => void lines.push(l) });
   return { db, clock, lines, deps };
 }
 
@@ -151,9 +211,10 @@ describe("config/channels.json", () => {
     expect([c.tiktok.handle, c.youtube.handle]).toEqual(["gitrepos.si", "gitrepos_si"]);
   });
 
-  it("refuses an unknown mode or more Shorts than the free plan allows", () => {
+  it("refuses an unknown mode or more than 3 Shorts a UK day", () => {
     expect(() => parseChannelsConfig({ ...channelsJson, tiktok: { ...channelsJson.tiktok, mode: "on" } })).toThrow(/tiktok.mode/);
-    expect(() => parseChannelsConfig({ ...channelsJson, youtube: { ...channelsJson.youtube, maxPer24h: 3 } })).toThrow(/maxPer24h/);
+    expect(() => parseChannelsConfig({ ...channelsJson, youtube: { ...channelsJson.youtube, maxPerUkDay: 4 } })).toThrow(/maxPerUkDay/);
+    expect(parseChannelsConfig({ ...channelsJson, youtube: { ...channelsJson.youtube, maxPerUkDay: 3 } }).youtube.maxPerUkDay).toBe(3);
     expect(() => parseChannelsConfig({ tiktok: channelsJson.tiktok })).toThrow(/youtube is missing/);
   });
 });
@@ -264,26 +325,6 @@ describe("captions and titles", () => {
 });
 
 describe("limits", () => {
-  const t = (iso: string) => Date.parse(iso);
-  it("never lets more than 2 fall inside any 24 hours", () => {
-    const due = t("2026-12-22T20:42:00Z");
-    expect(exceedsDailyMax([], due, 2)).toBe(false);
-    expect(exceedsDailyMax([t("2026-12-21T20:42:00Z")], due, 2)).toBe(false); // the daily rhythm
-    expect(exceedsDailyMax([t("2026-12-21T20:42:00Z"), t("2026-12-23T20:42:00Z")], due, 2)).toBe(false);
-    expect(exceedsDailyMax([t("2026-12-21T21:00:00Z"), t("2026-12-22T10:00:00Z")], due, 2)).toBe(true);
-    expect(exceedsDailyMax([t("2026-12-22T10:00:00Z"), t("2026-12-23T09:00:00Z")], due, 2)).toBe(true);
-    expect(exceedsDailyMax([t("2026-12-20T20:42:00Z"), t("2026-12-21T10:00:00Z")], due, 2)).toBe(false);
-    // Clocks go forward: yesterday's 20:42 was 23 hours ago, still only 2.
-    expect(exceedsDailyMax([t("2027-03-27T20:42:00Z")], t("2027-03-28T19:42:00Z"), 2)).toBe(false);
-    // Exactly 24 h apart is not "within 24 h": yesterday 20:42 + today 06:21 + today 20:42 is fine.
-    expect(exceedsDailyMax([t("2026-12-21T20:42:00Z"), t("2026-12-22T06:21:00Z")], due, 2)).toBe(false);
-    // Saturday and Sunday both with a morning reel.
-    expect(exceedsDailyMax([t("2026-12-19T06:21:00Z"), t("2026-12-19T20:42:00Z")], t("2026-12-20T06:21:00Z"), 2)).toBe(false);
-    expect(exceedsDailyMax([t("2026-12-19T20:42:00Z"), t("2026-12-20T06:21:00Z")], t("2026-12-20T20:42:00Z"), 2)).toBe(false);
-    // A manual Short at noon already used one: the evening one would be a third.
-    expect(exceedsDailyMax([t("2026-12-22T06:21:00Z"), t("2026-12-22T12:00:00Z")], due, 2)).toBe(true);
-  });
-
   it("keeps cover and CTA when a carousel has to be cut", () => {
     expect(selectSlides([1, 2, 3, 4, 5], 4)).toEqual([1, 2, 3, 5]);
     expect(selectSlides([1, 2, 3], 35)).toEqual([1, 2, 3]);
@@ -298,8 +339,8 @@ const DAILY = "daily-2026-12-22-0621";
 const T3H = "2026-12-22T03:30:00Z";
 const caption = `Five good repos: Alpha does things.\n\n${SOCIAL.cta}\n${SOCIAL.promo}\n\n#opensource #github #ai #developer #free`;
 
-async function withDaily(b: ReturnType<typeof fakeBuffer>, cfg = config("live", "live"), iso = T3H) {
-  const s = setup(iso, b, cfg);
+async function withDaily(b: ReturnType<typeof fakeBuffer>, cfg = config("live", "live"), iso = T3H, y: ReturnType<typeof fakeYoutube> | null = fakeYoutube()) {
+  const s = setup(iso, b, cfg, y);
   await insertPost(s.db, { id: DAILY, kind: "daily", slotAt: new Date("2026-12-22T06:21:00Z"), status: "generated", caption, slideUrls: [1, 2, 3, 4, 5, 6, 7].map((n) => `https://img/${n}.png`), meta: { title: "Five good repos" } }, s.clock.now);
   await updatePost(s.db, DAILY, { status: "pushed", bufferIds: { [IG]: "ig1" } });
   const run = async (recheck: string | null = null, c = cfg) =>
@@ -479,7 +520,7 @@ const REEL_CAPTION = "The diagram nobody drew: Floorplan maps your codebase.\n\n
 const URL = "https://github.com/acme/floorplan";
 
 /** Smallest file inspectMp4 accepts (as in tests/reels.test.ts). */
-function mp4(): Buffer {
+function mp4(durationMs = 15_500): Buffer {
   const box = (type: string, ...p: Buffer[]) => {
     const h = Buffer.alloc(8);
     const body = Buffer.concat(p);
@@ -493,7 +534,7 @@ function mp4(): Buffer {
     tkhd.writeUInt32BE(hh * 65536, 80);
     const mdhd = Buffer.alloc(24);
     mdhd.writeUInt32BE(1000, 12);
-    mdhd.writeUInt32BE(15_500, 16);
+    mdhd.writeUInt32BE(durationMs, 16);
     const hdlr = Buffer.alloc(24);
     hdlr.write(handler, 8, "latin1");
     const stsd = Buffer.alloc(24);
@@ -511,8 +552,8 @@ function drive(over: Partial<LogRow> = {}): ReelsDeps["drive"] & { downloads: nu
   return d;
 }
 
-async function withReel(b: ReturnType<typeof fakeBuffer>, o: { iso?: string; cfg?: ChannelsConfig; ig?: "SCHEDULED" | "NEEDS_REVIEW" | "none-by-cutoff" | null; drive?: ReturnType<typeof drive> } = {}) {
-  const s = setup(o.iso ?? "2026-12-22T19:40:00Z", b, o.cfg ?? config("live", "live"));
+async function withReel(b: ReturnType<typeof fakeBuffer>, o: { iso?: string; cfg?: ChannelsConfig; ig?: "SCHEDULED" | "NEEDS_REVIEW" | "none-by-cutoff" | null; drive?: ReturnType<typeof drive>; yt?: ReturnType<typeof fakeYoutube> | null } = {}) {
+  const s = setup(o.iso ?? "2026-12-22T19:40:00Z", b, o.cfg ?? config("live", "live"), o.yt === undefined ? fakeYoutube() : o.yt);
   const ig = o.ig === undefined ? "SCHEDULED" : o.ig;
   const base = { channelId: IG, mode: "live" as const, dateUk: "2026-12-22", slot: "evening" };
   if (ig === "none-by-cutoff") await insertRow(s.db, { ...base, folder: "none:2026-12-22:evening", status: "SKIPPED" }, s.clock.now);
@@ -521,144 +562,288 @@ async function withReel(b: ReturnType<typeof fakeBuffer>, o: { iso?: string; cfg
   return { ...s, drive: dr, run: () => runReelChannels(s.deps(), REELS, dr), row: (n: ChannelName) => channelRow(s.db, "gitrepos_insta_012", n) };
 }
 
-describe("reels on YouTube and TikTok", () => {
-  it("go to both at 20:42, once: a public Short and a video", async () => {
+const SLOT = "2026-12-22T20:42:00.000Z";
+const TITLE = "The diagram nobody drew: Floorplan maps your codebase.";
+const YT_TEXT = `${REEL_CAPTION.replace("Comment LINK for the repo.", LINKS_LINE)} #shorts`;
+
+describe("reels on TikTok (Buffer) and YouTube (YouTube API)", () => {
+  it("TikTok gets a Buffer post and YouTube a Short uploaded private with publishAt = the slot, once", async () => {
     const b = fakeBuffer();
-    const s = await withReel(b);
+    const y = fakeYoutube();
+    const s = await withReel(b, { yt: y });
     expect(await s.run()).toBe(0);
-    const base = { schedulingType: "automatic", needsApproval: false, mode: "customScheduled", dueAt: "2026-12-22T20:42:00.000Z" };
-    const text = REEL_CAPTION.replace("Comment LINK for the repo.", LINKS_LINE);
+    // Buffer: TikTok only.
     expect(b.inputs).toEqual([
-      { ...base, channelId: IDS.tiktok, text, assets: [{ video: { id: "a1" } }] },
-      { ...base, channelId: IDS.youtube, text: `${text} #shorts`, assets: [{ video: { id: "a2" } }], metadata: { youtube: { type: "short", title: "The diagram nobody drew: Floorplan maps your codebase.", categoryId: "28", privacy: "public", madeForKids: false } } },
+      { schedulingType: "automatic", needsApproval: false, mode: "customScheduled", dueAt: SLOT, channelId: IDS.tiktok, text: REEL_CAPTION.replace("Comment LINK for the repo.", LINKS_LINE), assets: [{ video: { id: "a1" } }] },
     ]);
+    // YouTube: the same reel.mp4, the caption we already build, category 28, not for kids.
+    expect(y.uploads).toHaveLength(1);
+    expect(y.uploads[0].bytes.equals(mp4())).toBe(true);
+    expect(y.uploads[0].body).toEqual({
+      snippet: { title: TITLE, description: YT_TEXT, tags: [shortTag("gitrepos_insta_012")], categoryId: "28", defaultLanguage: "en", defaultAudioLanguage: "en" },
+      status: { privacyStatus: "private", publishAt: SLOT, selfDeclaredMadeForKids: false, containsSyntheticMedia: false, embeddable: true, license: "youtube" },
+      paidProductPlacementDetails: { hasPaidProductPlacement: false },
+    });
+    expect(y.uploads[0].body.snippet.description).toContain("All links: ");
+    expect(y.uploads[0].body.snippet.title.length).toBeLessThanOrEqual(100);
+    expect(await s.row("youtube")).toMatchObject({ status: "SCHEDULED", via: "youtube", youtube_id: "vid00000001", link: "https://www.youtube.com/shorts/vid00000001", buffer_post_id: null, caption: YT_TEXT, title: TITLE, slot_at: SLOT, date_uk: "2026-12-22" });
+    expect(s.lines.join("\n")).toMatch(/read back: private, publish time 2026-12-22T20:42:00.000Z, processing/);
+    expect(await s.row("tiktok")).toMatchObject({ status: "SCHEDULED", via: "buffer" });
     expect(await s.run()).toBe(0);
-    expect(b.inputs).toHaveLength(2);
-    expect(s.drive.downloads).toBe(1); // nothing left to do: Drive isn't read again
+    expect([b.inputs.length, y.uploads.length, s.drive.downloads]).toEqual([1, 1, 1]); // nothing left to do
   });
 
-  it("each channel stands alone, and Instagram's outcome doesn't matter", async () => {
-    for (const [broken, fine] of [["tiktok", "youtube"], ["youtube", "tiktok"]] as const) {
-      for (const ig of ["SCHEDULED", "NEEDS_REVIEW", null] as const) {
-        const b = fakeBuffer({ create: { [IDS[broken]]: "reject" } });
-        const s = await withReel(b, { ig });
-        expect(await s.run()).toBe(1);
-        expect((await s.row(broken))!.status).toBe("FAILED");
-        expect((await s.row(fine))!.status).toBe("SCHEDULED");
-        const journal = await s.db.all("SELECT status FROM reels_journal");
-        expect(journal).toEqual(ig ? [{ status: ig }] : []);
-      }
+  it("is read back after the slot: PUBLISHED once YouTube has it public, an alert if not", async () => {
+    for (const [privacy, now, status] of [["public", "2026-12-22T21:12:00Z", "PUBLISHED"], ["private", "2026-12-22T21:12:00Z", "SCHEDULED"], ["private", "2026-12-22T23:00:00Z", "ERROR"]] as const) {
+      const y = fakeYoutube();
+      const s = await withReel(fakeBuffer(), { yt: y, cfg: config("draft", "live") });
+      await s.run();
+      y.videos.get("vid00000001")!.privacy = privacy;
+      s.clock.now = new Date(now);
+      const bad = await settleChannels(s.deps(), ["reel"]);
+      const row = (await s.row("youtube"))!;
+      expect(row.status).toBe(status);
+      expect(bad).toBe(status === "ERROR" ? 1 : 0);
+      if (privacy === "private") expect(row.note).toMatch(/still has the video as private/);
+      if (status === "SCHEDULED") expect(channelAlerts(new Date("2026-12-22T21:45:00Z"), [{ ...row, channel: "youtube", attempts: row.attempts }], ["youtube"], []).map((a) => a.message)).toEqual(["youtube gitrepos_insta_012: not confirmed public on YouTube"]);
+      // Counted once: the next look doesn't turn another run red.
+      expect(await settleChannels(s.deps(), ["reel"])).toBe(0);
     }
   });
 
-  it("only the live channel gets it", async () => {
-    const b = fakeBuffer();
-    const s = await withReel(b, { cfg: config("draft", "live") });
-    expect(await s.run()).toBe(0);
-    expect(b.inputs.map((i) => i.channelId)).toEqual([IDS.youtube]);
-    expect(await s.row("tiktok")).toBeNull();
+  it("a refusal that won't change (Buffer's plan, a YouTube 4xx, other keys, no keys) is recorded once and never retried", async () => {
+    const cases: { name: string; b?: Options; y?: YtOptions | null; channel: ChannelName; note: RegExp }[] = [
+      { name: "Buffer plan", b: { create: { [IDS.tiktok]: "plan" } }, channel: "tiktok", note: /refused, not retried: Buffer refused it: NotAvailableError: Automatic publishing/ },
+      { name: "YouTube 400", y: { upload: ["refuse"] }, channel: "youtube", note: /refused, not retried: YouTube answered HTTP 400/ },
+      { name: "other channel", y: { handle: "someone_else" }, channel: "youtube", note: /refused, not retried: the YouTube keys belong to @someone_else, not @gitrepos_si/ },
+      { name: "no keys", y: null, channel: "youtube", note: /refused, not retried: the YouTube keys are not set/ },
+    ];
+    for (const c of cases) {
+      const b = fakeBuffer(c.b);
+      const y = c.y === null ? null : fakeYoutube(c.y);
+      const s = await withReel(b, { yt: y });
+      expect(await s.run(), c.name).toBe(1);
+      expect(await s.row(c.channel), c.name).toMatchObject({ status: "ERROR", note: expect.stringMatching(c.note), attempts: 1 });
+      const fine = c.channel === "tiktok" ? "youtube" : "tiktok";
+      expect((await s.row(fine))!.status, c.name).toBe("SCHEDULED");
+      const sent = [b.inputs.length, y?.uploads.length ?? 0];
+      for (const at of ["2026-12-22T19:50:00Z", "2026-12-22T20:00:00Z", "2026-12-22T20:10:00Z"]) {
+        s.clock.now = new Date(at);
+        expect(await s.run(), c.name).toBe(0); // no more red runs
+      }
+      expect([b.inputs.length, y?.uploads.length ?? 0], c.name).toEqual(sent);
+      // The Worker stops asking for the slot and alerts once.
+      const rows = (await s.db.all<ChannelPostRow>("SELECT * FROM channel_posts")).map((r) => ({ ...r }));
+      expect(reelChannelsPending(s.clock.now, rows, ["tiktok", "youtube"], SLOT), c.name).toBe(false);
+      const alerts = channelAlerts(new Date("2026-12-22T21:00:00Z"), rows, ["tiktok", "youtube"], []);
+      expect(alerts.map((a) => a.message), c.name).toEqual([expect.stringMatching(new RegExp(`^${c.channel} gitrepos_insta_012: ERROR: refused, not retried`))]);
+    }
+    expect(isDeterministicRefusal("Buffer refused it: NotAvailableError: Automatic publishing to YouTube is not available on the Free plan right now.")).toBe(true);
+    expect(isDeterministicRefusal("Buffer refused it: HTTP 400: bad")).toBe(true);
+    expect(isDeterministicRefusal("Buffer refused it: UnexpectedError: try again")).toBe(false);
   });
 
-  it("never posts a third Short within 24 h, or without knowing the count", async () => {
-    const b = fakeBuffer();
-    b.add(IDS.youtube, "2026-12-21T21:00:00.000Z");
-    b.add(IDS.youtube, "2026-12-22T10:00:00.000Z", "scheduled");
-    const s = await withReel(b, { cfg: config("draft", "live") });
+  it("a failure that may pass is retried (looked for by its tag first); Buffer's unexpected error too", async () => {
+    const y = fakeYoutube({ upload: ["fail", "ok"] });
+    const s = await withReel(fakeBuffer(), { yt: y, cfg: config("draft", "live") });
     expect(await s.run()).toBe(1);
-    expect(await s.row("youtube")).toMatchObject({ status: "SKIPPED", note: expect.stringMatching(/2 Shorts already within 24 h/) });
-    const at = fakeBuffer({ atLimit: [IDS.youtube] });
-    const l = await withReel(at, { cfg: config("draft", "live") });
-    await l.run();
-    expect((await l.row("youtube"))!.status).toBe("SKIPPED");
-    const down = fakeBuffer({ limitDown: true });
-    const d = await withReel(down, { cfg: config("draft", "live") });
-    await d.run();
+    expect(await s.row("youtube")).toMatchObject({ status: "FAILED", note: expect.stringMatching(/upload stopped/) });
+    s.clock.now = new Date("2026-12-22T19:50:00Z");
+    expect(await s.run()).toBe(0);
+    expect(await s.row("youtube")).toMatchObject({ status: "SCHEDULED", attempts: 2, youtube_id: "vid00000002" });
+
+    const down = fakeYoutube({ down: true });
+    const d = await withReel(fakeBuffer(), { yt: down, cfg: config("draft", "live") });
+    expect(await d.run()).toBe(1);
     expect((await d.row("youtube"))!.status).toBe("FAILED");
-    for (const x of [b, at, down]) expect([x.inputs.length, x.uploads.length]).toEqual([0, 0]);
+
+    const b = fakeBuffer({ create: { [IDS.tiktok]: "unexpected" } });
+    const t = await withReel(b, { cfg: config("live", "draft") });
+    expect(await t.run()).toBe(1);
+    expect((await t.row("tiktok"))!.status).toBe("FAILED");
   });
 
-  it("long-form videos uploaded with the YouTube API never count as Shorts", async () => {
-    const b = fakeBuffer();
-    b.add(IDS.youtube, "2026-12-21T20:42:00.000Z");
-    b.add(IDS.youtube, "2026-12-22T10:00:00.000Z", "sent", { externalLink: "https://www.youtube.com/watch?v=LongForm123" });
-    const s = await withReel(b, { cfg: config("draft", "live") });
+  it("an upload whose answer was lost is only looked for by its tag, never uploaded again", async () => {
+    const y = fakeYoutube({ upload: ["unclear"] });
+    const s = await withReel(fakeBuffer(), { yt: y, cfg: config("draft", "live") });
+    expect(await s.run()).toBe(1);
+    expect((await s.row("youtube"))!.status).toBe("CHECK");
+    s.clock.now = new Date("2026-12-22T19:50:00Z");
+    expect(await s.run()).toBe(0);
+    expect(await s.row("youtube")).toMatchObject({ status: "SCHEDULED", youtube_id: "vid00000001" });
+    expect(y.uploads).toHaveLength(1);
+
+    const lost = fakeYoutube({ upload: ["lost"] });
+    const l = await withReel(fakeBuffer(), { yt: lost, cfg: config("draft", "live") });
+    expect(await l.run()).toBe(1);
+    for (const at of ["2026-12-22T19:50:00Z", "2026-12-22T20:00:00Z"]) {
+      l.clock.now = new Date(at);
+      expect(await l.run()).toBe(0); // reported once, still CHECK, never sent again
+    }
+    expect(await l.row("youtube")).toMatchObject({ status: "CHECK", note: expect.stringMatching(/look in YouTube Studio/) });
+    expect(lost.uploads).toHaveLength(1);
+  });
+
+  it("a run that died during the upload: the Short is found by its tag, not uploaded again", async () => {
+    const y = fakeYoutube({
+      existing: [{ id: "vidEXISTING", title: TITLE, tags: [shortTag("gitrepos_insta_012")], privacy: "private", publishAt: SLOT, uploadStatus: "processed", reason: null, processing: "succeeded", seconds: 15 }],
+    });
+    const s = await withReel(fakeBuffer(), { yt: y, cfg: config("draft", "live") });
+    // Stale IN_FLIGHT row from the run that died.
+    await claimExtra(s.db, "channel_posts", { id: "gitrepos_insta_012:youtube", mode: "live", post_id: "gitrepos_insta_012", channel: "youtube", kind: "reel", date_uk: "2026-12-22", slot_at: SLOT, buffer_post_id: null, via: "youtube" }, new Date("2026-12-22T19:00:00Z"));
+    await updateExtra(s.db, "channel_posts", { id: "gitrepos_insta_012:youtube", mode: "live" }, { status: "IN_FLIGHT" }, new Date("2026-12-22T19:00:00Z"));
+    expect(await s.run()).toBe(0);
+    expect(await s.row("youtube")).toMatchObject({ status: "SCHEDULED", youtube_id: "vidEXISTING" });
+    expect(y.uploads).toHaveLength(0);
+    // And when a retry finds it there before uploading.
+    const z = fakeYoutube({ existing: [{ ...y.videos.get("vidEXISTING")! }] });
+    const t = await withReel(fakeBuffer(), { yt: z, cfg: config("draft", "live") });
+    expect(await t.run()).toBe(0);
+    expect(await t.row("youtube")).toMatchObject({ status: "SCHEDULED", youtube_id: "vidEXISTING", note: expect.stringMatching(/already on YouTube/) });
+    expect(z.uploads).toHaveLength(0);
+  });
+
+  it("at most 3 Shorts a UK day: a 4th is skipped, not uploaded; long-form videos don't count", async () => {
+    const y = fakeYoutube();
+    const s = await withReel(fakeBuffer(), { yt: y, cfg: config("draft", "live") });
+    const add = (id: string, status: string, youtubeId: string | null = null) =>
+      s.db.run("INSERT INTO channel_posts (id, mode, post_id, channel, kind, date_uk, slot_at, status, via, youtube_id, created_at, updated_at) VALUES (?, 'live', ?, 'youtube', 'reel', '2026-12-22', '2026-12-22T06:21:00.000Z', ?, 'youtube', ?, '', '')", [`${id}:youtube`, id, status, youtubeId]);
+    await add("a", "PUBLISHED", "vidAAAAAAAA");
+    await add("b", "SKIPPED");
+    await add("c", "ERROR", null);
     await s.db.run(
-      "INSERT INTO longform_videos (id, mode, week, publish_at, status, youtube_id, attempts, created_at, updated_at) VALUES ('longform-2026-12-20', 'live', '2026-12-20', '2026-12-20T17:00:00.000Z', 'PUBLIC', 'LongForm123', 1, '2026-12-19T10:00:00.000Z', '2026-12-20T17:00:00.000Z')",
+      "INSERT INTO longform_videos (id, mode, week, publish_at, status, youtube_id, attempts, created_at, updated_at) VALUES ('longform-2026-12-20', 'live', '2026-12-20', '2026-12-22T17:00:00.000Z', 'PUBLIC', 'LongForm123', 1, '', '')",
     );
     expect(await s.run()).toBe(0);
-    expect((await s.row("youtube"))!.status).toBe("SCHEDULED");
+    expect((await s.row("youtube"))!.status).toBe("SCHEDULED"); // 2nd of the day
+    const f = fakeYoutube();
+    const full = await withReel(fakeBuffer(), { yt: f, cfg: config("draft", "live") });
+    // Two out already, and one being uploaded by another run right now.
+    for (const [id, st, vid] of [["a", "PUBLISHED", "vidAAAAAAAA"], ["b", "PUBLISHED", "vidBBBBBBBB"], ["c", "IN_FLIGHT", null]] as const)
+      await full.db.run("INSERT INTO channel_posts (id, mode, post_id, channel, kind, date_uk, slot_at, status, via, youtube_id, created_at, updated_at) VALUES (?, 'live', ?, 'youtube', 'reel', '2026-12-22', '2026-12-22T06:21:00.000Z', ?, 'youtube', ?, '', '2026-12-22T19:39:00.000Z')", [`${id}:youtube`, id, st, vid]);
+    expect(await full.run()).toBe(1);
+    expect(await full.row("youtube")).toMatchObject({ status: "SKIPPED", note: "3 Shorts already on 2026-12-22 (at most 3 per UK day)" });
+    expect(f.uploads).toHaveLength(0);
   });
 
-  it("ignores Buffer's meaningless limit 0, but respects a real limit and Buffer's own refusal", async () => {
-    const zero = fakeBuffer({ atLimit: [IDS.youtube], limitReading: { limit: 0, sent: 0, scheduled: 0 } });
-    const z = await withReel(zero, { cfg: config("draft", "live") });
-    expect(await z.run()).toBe(0);
-    expect((await z.row("youtube"))!.status).toBe("SCHEDULED");
-    expect(z.lines.join("\n")).toMatch(/no usable daily limit.*counted ourselves/);
-    const full = fakeBuffer({ atLimit: [IDS.youtube], limitReading: { limit: 2, sent: 2, scheduled: 0 } });
-    const f = await withReel(full, { cfg: config("draft", "live") });
-    expect(await f.run()).toBe(1);
-    expect(await f.row("youtube")).toMatchObject({ status: "SKIPPED", note: expect.stringMatching(/daily limit is reached \(2 sent/) });
-    const refused = fakeBuffer({ create: { [IDS.youtube]: "limit" } });
-    const r = await withReel(refused, { cfg: config("draft", "live") });
-    expect(await r.run()).toBe(1);
-    expect(await r.row("youtube")).toMatchObject({ status: "SKIPPED", note: expect.stringMatching(/refused.*daily posting limit/) });
-    expect(await r.run()).toBe(0); // not retried
-    expect(refused.inputs).toHaveLength(1);
-    expect(isLimitRefusal("Buffer refused it: LimitReachedError: You have reached the daily posting limit")).toBe(true);
-    expect(isLimitRefusal("Buffer refused it: InvalidInputError: title is over the 100 character limit")).toBe(false);
+  it("morning and evening reels both go to YouTube on a Tuesday", async () => {
+    const y = fakeYoutube();
+    const s = setup("2026-12-22T04:10:00Z", fakeBuffer(), config("draft", "live"), y);
+    const base = { channelId: IG, mode: "live" as const, dateUk: "2026-12-22" };
+    await insertRow(s.db, { ...base, slot: "morning", folder: "gitrepos_insta_011", status: "SCHEDULED", slotAt: "2026-12-22T06:21:00.000Z", captionSha256: "x" }, s.clock.now);
+    expect(await runReelChannels(s.deps(), REELS, drive({ folder: "gitrepos_insta_011", slot: "morning" }))).toBe(0);
+    s.clock.now = new Date("2026-12-22T19:40:00Z");
+    await insertRow(s.db, { ...base, slot: "evening", folder: "gitrepos_insta_012", status: "SCHEDULED", slotAt: SLOT, captionSha256: "y" }, s.clock.now);
+    // (The 30-min read-back run after 06:21 is left out here: this run reads the morning Short back.)
+    y.videos.get("vid00000001")!.privacy = "public"; // the morning Short went out
+    expect(await runReelChannels(s.deps(), REELS, drive())).toBe(0);
+    expect(await channelRow(s.db, "gitrepos_insta_011", "youtube")).toMatchObject({ status: "PUBLISHED" });
+    expect(y.uploads.map((u) => u.body.status.publishAt)).toEqual(["2026-12-22T06:21:00.000Z", SLOT]);
+    expect(y.uploads.map((u) => u.body.snippet.tags[0])).toEqual([shortTag("gitrepos_insta_011"), shortTag("gitrepos_insta_012")]);
   });
 
-  it("morning and evening reels both go to YouTube on a Tuesday; a manual Short skips the later one", async () => {
-    for (const manual of [false, true]) {
-      const b = fakeBuffer();
-      b.add(IDS.youtube, "2026-12-21T20:42:00.000Z"); // Monday's evening Short
-      const s = setup("2026-12-22T04:10:00Z", b, config("draft", "live"));
-      const base = { channelId: IG, mode: "live" as const, dateUk: "2026-12-22" };
-      await insertRow(s.db, { ...base, slot: "morning", folder: "gitrepos_insta_011", status: "SCHEDULED", slotAt: "2026-12-22T06:21:00.000Z", captionSha256: "x" }, s.clock.now);
-      expect(await runReelChannels(s.deps(), REELS, drive({ folder: "gitrepos_insta_011", slot: "morning" }))).toBe(0);
-      expect(await channelRow(s.db, "gitrepos_insta_011", "youtube")).toMatchObject({ status: "SCHEDULED", slot_at: "2026-12-22T06:21:00.000Z" });
-      s.clock.now = new Date("2026-12-22T19:40:00Z");
-      for (const p of b.posts.values()) if (p.dueAt === "2026-12-22T06:21:00.000Z") p.status = "sent"; // the morning Short went out
-      if (manual) b.add(IDS.youtube, "2026-12-22T12:00:00.000Z", "sent", { text: "by hand in Buffer" }); // added in Buffer by hand during the day
-      await insertRow(s.db, { ...base, slot: "evening", folder: "gitrepos_insta_012", status: "SCHEDULED", slotAt: "2026-12-22T20:42:00.000Z", captionSha256: "y" }, s.clock.now);
-      const bad = await runReelChannels(s.deps(), REELS, drive());
-      const yt = await channelRow(s.db, "gitrepos_insta_012", "youtube");
-      if (manual) {
-        expect(bad).toBe(1);
-        expect(yt).toMatchObject({ status: "SKIPPED", note: expect.stringMatching(/2 Shorts already within 24 h.*at 2026-12-22T06:21Z.*at 2026-12-22T12:00Z/) });
-      } else {
-        expect(bad).toBe(0);
-        expect(yt).toMatchObject({ status: "SCHEDULED", slot_at: "2026-12-22T20:42:00.000Z" });
-      }
-    }
+  it("only the live channel gets it; a reel over 3 minutes is refused", async () => {
+    const b = fakeBuffer();
+    const y = fakeYoutube();
+    const s = await withReel(b, { yt: y, cfg: config("live", "draft") });
+    expect(await s.run()).toBe(0);
+    expect([b.inputs.length, y.uploads.length, y.calls()]).toEqual([1, 0, 0]);
+    expect(await s.row("youtube")).toBeNull();
+    const d = await withReel(fakeBuffer(), { yt: fakeYoutube(), cfg: config("draft", "live") });
+    expect(await runReelChannels(d.deps(), REELS, { ...d.drive, reel: async () => ({ video: mp4(200_000), videoName: "reel.mp4", caption: REEL_CAPTION, link: URL }) })).toBe(1);
+    expect(await d.row("youtube")).toMatchObject({ status: "ERROR", note: expect.stringMatching(/refused, not retried: the video is 200 s/) });
   });
 
-  it("deletes a Short that Buffer stored as private or as a normal video", async () => {
-    for (const metadata of [{ type: "short", privacy: "private", title: "The diagram nobody drew: Floorplan maps your codebase." }, { type: "regularVideo", privacy: "public", title: "" }]) {
-      const b = fakeBuffer({ stored: { metadata } });
-      const s = await withReel(b, { cfg: config("draft", "live") });
-      expect(await s.run()).toBe(1);
-      expect(b.deleted).toEqual(["p1"]);
-      expect((await s.row("youtube"))!.status).toBe("NEEDS_REVIEW");
-    }
+  it("can't be taken back by skip-post once it is on YouTube", async () => {
+    const s = await withReel(fakeBuffer(), { cfg: config("draft", "live") });
+    await s.run();
+    await expect(removeFromChannels(s.db, null, "gitrepos_insta_012", "x", s.clock.now)).rejects.toThrow(/delete it in YouTube Studio/);
   });
 
   it("never posts a late or unaccepted reel, or one outside the window", async () => {
     for (const o of [{ iso: "2026-12-22T20:27:00Z", ig: "none-by-cutoff" as const }, { iso: "2026-12-22T20:27:00Z", ig: null }, { iso: "2026-12-22T21:15:00Z" }, { iso: "2026-12-22T12:00:00Z", ig: null }]) {
       const b = fakeBuffer();
-      const s = await withReel(b, o);
+      const y = fakeYoutube();
+      const s = await withReel(b, { ...o, yt: y });
       expect(await s.run()).toBe(0);
-      expect(b.inputs).toHaveLength(0);
+      expect([b.inputs.length, y.uploads.length]).toEqual([0, 0]);
     }
     // Accepted in time, but this run is just past the cutoff: still fine.
     const b = fakeBuffer();
-    expect(await (await withReel(b, { iso: "2026-12-22T20:27:00Z" })).run()).toBe(0);
-    expect(b.inputs).toHaveLength(2);
+    const y = fakeYoutube();
+    expect(await (await withReel(b, { iso: "2026-12-22T20:27:00Z", yt: y })).run()).toBe(0);
+    expect([b.inputs.length, y.uploads.length]).toEqual([1, 1]);
     // The log now names another reel than Instagram's.
     const other = fakeBuffer();
-    expect(await (await withReel(other, { drive: drive({ folder: "gitrepos_insta_013" }) })).run()).toBe(1);
-    expect(other.inputs).toHaveLength(0);
+    const oy = fakeYoutube();
+    expect(await (await withReel(other, { drive: drive({ folder: "gitrepos_insta_013" }), yt: oy })).run()).toBe(1);
+    expect([other.inputs.length, oy.uploads.length]).toEqual([0, 0]);
+  });
+});
+
+describe("YouTube catch-up (a reel whose Short never went out, same UK day)", () => {
+  /** gitrepos_insta_016 on 30 Dec: Instagram scheduled, YouTube refused by Buffer 5 times. */
+  async function missed(o: { iso?: string; status?: string; note?: string; yt?: ReturnType<typeof fakeYoutube>; row?: boolean } = {}) {
+    const y = o.yt ?? fakeYoutube();
+    const s = setup(o.iso ?? "2026-12-30T21:30:00Z", fakeBuffer(), config("live", "live"), y);
+    const slotAt = "2026-12-30T20:42:00.000Z";
+    await insertRow(s.db, { channelId: IG, mode: "live", dateUk: "2026-12-30", slot: "evening", folder: "gitrepos_insta_016", status: "SCHEDULED", slotAt, captionSha256: "x" }, s.clock.now);
+    if (o.row !== false)
+      await s.db.run("INSERT INTO channel_posts (id, mode, post_id, channel, kind, date_uk, slot_at, status, note, attempts, created_at, updated_at) VALUES ('gitrepos_insta_016:youtube', 'live', 'gitrepos_insta_016', 'youtube', 'reel', '2026-12-30', ?, ?, ?, 5, '', '2026-12-30T20:20:00.000Z')", [
+        slotAt,
+        o.status ?? "FAILED",
+        o.note ?? "Buffer refused it: NotAvailableError: Automatic publishing to YouTube is not available on the Free plan right now.",
+      ]);
+    const dr = drive({ folder: "gitrepos_insta_016", date_uk: "2026-12-30" });
+    return { ...s, y, dr, run: () => catchUpShorts(s.deps(), REELS, dr), row: () => channelRow(s.db, "gitrepos_insta_016", "youtube") };
+  }
+
+  it("uploads it once, public at once, and records the video", async () => {
+    const m = await missed();
+    expect(await m.run()).toBe(0);
+    expect(m.y.uploads).toHaveLength(1);
+    expect(m.y.uploads[0].body.status).toEqual({ privacyStatus: "public", selfDeclaredMadeForKids: false, containsSyntheticMedia: false, embeddable: true, license: "youtube" });
+    expect(m.y.uploads[0].body.snippet).toMatchObject({ title: TITLE, description: YT_TEXT, categoryId: "28", tags: [shortTag("gitrepos_insta_016")] });
+    expect(await m.row()).toMatchObject({ status: "PUBLISHED", via: "youtube", youtube_id: "vid00000001", link: "https://www.youtube.com/shorts/vid00000001", attempts: MAX_ATTEMPTS, note: expect.stringMatching(/^catch-up: /), slot_at: "2026-12-30T20:42:00.000Z" });
+    expect(await m.run()).toBe(0);
+    expect(m.lines.join("\n")).toMatch(/not sent, already on YouTube \(vid00000001\)/);
+    expect(m.y.uploads).toHaveLength(1);
+    // Followed up like any other Short, and keeps its catch-up note.
+    expect(await settleChannels(m.deps(), ["reel"])).toBe(0);
+  });
+
+  it("also without any YouTube row, or after a refusal recorded as ERROR", async () => {
+    for (const o of [{ row: false }, { status: "ERROR", note: "refused, not retried: x" }]) {
+      const m = await missed(o);
+      expect(await m.run()).toBe(0);
+      expect((await m.row())!.status).toBe("PUBLISHED");
+    }
+  });
+
+  it("is never a second try: a failed catch-up stays failed, and the regular runs don't retry it", async () => {
+    const m = await missed({ yt: fakeYoutube({ upload: ["fail", "ok"] }) });
+    expect(await m.run()).toBe(1);
+    expect(await m.row()).toMatchObject({ status: "FAILED", attempts: MAX_ATTEMPTS, note: expect.stringMatching(/^catch-up: the upload stopped/) });
+    expect(await m.run()).toBe(0);
+    expect(m.lines.join("\n")).toMatch(/it had its catch-up already/);
+    expect(m.y.uploads).toHaveLength(1);
+  });
+
+  it("not for another day, a slot still ahead, a Short already there or open, or one taken back", async () => {
+    const cases = [
+      await missed({ iso: "2026-12-31T00:30:00Z" }), // the next UK day
+      await missed({ iso: "2026-12-30T19:50:00Z" }), // before the slot
+      await missed({ status: "SCHEDULED", note: "" }),
+      await missed({ status: "CHECK", note: "unclear" }),
+      await missed({ status: "SKIPPED", note: "removed: skip-post: x" }),
+    ];
+    for (const m of cases) {
+      expect(await m.run()).toBe(0);
+      expect(m.y.uploads).toHaveLength(0);
+    }
+    const d = await missed();
+    expect(await catchUpShorts(d.deps(config("live", "draft")), REELS, d.dr)).toBe(0);
+    expect(d.y.uploads).toHaveLength(0);
   });
 });
 
@@ -668,15 +853,15 @@ describe("reels on YouTube and TikTok", () => {
 
 describe("draft test", () => {
   const cfg = config("draft", "draft");
-  const go = async (b: ReturnType<typeof fakeBuffer>, test: "tiktok-carousel" | "tiktok-reel" | "youtube-reel") => {
-    const s = await withDaily(b, cfg);
+  const go = async (b: ReturnType<typeof fakeBuffer>, test: "tiktok-carousel" | "tiktok-reel" | "youtube-reel", y = fakeYoutube()) => {
+    const s = await withDaily(b, cfg, T3H, y);
     const ok = await runDraftTest(s.deps(), test, { load, drive: drive() });
     expect(await s.db.all("SELECT * FROM channel_posts")).toEqual([]);
     return { ok, out: s.lines.join("\n") };
   };
 
   it("makes one unscheduled draft, reads it back, deletes it and prints the channel id", async () => {
-    for (const [test, id, media] of [["tiktok-carousel", IDS.tiktok, 7], ["tiktok-reel", IDS.tiktok, 1], ["youtube-reel", IDS.youtube, 1]] as const) {
+    for (const [test, id, media] of [["tiktok-carousel", IDS.tiktok, 7], ["tiktok-reel", IDS.tiktok, 1]] as const) {
       const b = fakeBuffer();
       const r = await go(b, test);
       expect(r.ok).toBe(true);
@@ -694,13 +879,27 @@ describe("draft test", () => {
     const wrong = fakeBuffer({ stored: { schedulingType: "notification" } });
     expect((await go(wrong, "tiktok-carousel")).ok).toBe(false);
     expect(wrong.deleted).toEqual(["p1"]);
-    const lost = fakeBuffer({ create: { [IDS.youtube]: "timeout-created" } });
-    expect((await go(lost, "youtube-reel")).ok).toBe(false);
+    const lost = fakeBuffer({ create: { [IDS.tiktok]: "timeout-created" } });
+    expect((await go(lost, "tiktok-reel")).ok).toBe(false);
     expect(lost.deleted).toEqual(["p1"]);
     const stuck = await go(fakeBuffer({ deleteFails: true }), "tiktok-reel");
     expect(stuck.ok).toBe(false);
     expect(stuck.out).toMatch(/could not be deleted.*by hand/);
-    expect((await go(fakeBuffer({ channels: [CHANS[0]] }), "youtube-reel")).out).toMatch(/FAIL.*found 0/);
+    expect((await go(fakeBuffer({ channels: [CHANS[0]] }), "tiktok-reel")).out).toMatch(/FAIL.*found 0/);
+  });
+
+  it("youtube-reel checks the keys' channel and shows the Short, without Buffer and without uploading", async () => {
+    const b = fakeBuffer();
+    const y = fakeYoutube();
+    const r = await go(b, "youtube-reel", y);
+    expect(r.ok).toBe(true);
+    expect(r.out).toContain("The YouTube keys belong to **@gitrepos_si**.");
+    expect(r.out).toContain(`title "${TITLE}", category 28, private with a publish time, not made for kids`);
+    expect(r.out).toContain(YT_TEXT);
+    expect([b.calls(), y.uploads.length]).toEqual([0, 0]);
+    const wrong = await go(fakeBuffer(), "youtube-reel", fakeYoutube({ handle: "someone_else" }));
+    expect(wrong.ok).toBe(false);
+    expect(wrong.out).toMatch(/FAIL.*belong to @someone_else/);
   });
 });
 
@@ -753,9 +952,18 @@ describe("cron Worker: TikTok and YouTube", () => {
     expect(pending([r("tiktok", { slot_at: "2026-12-22T06:21:00.000Z" }), r("youtube", { slot_at: "2026-12-22T06:21:00.000Z" })])).toBe(true);
   });
 
-  it("checks the metadata fields of live channels only", () => {
+  it("checks the metadata fields of live Buffer channels only (YouTube isn't posted through Buffer)", () => {
     const base = bufferSchemaProblems(null).length;
     expect(bufferSchemaProblems(null, ["tiktok"])).toHaveLength(base + 1);
-    expect(bufferSchemaProblems(null, ["youtube"])).toHaveLength(base + 5);
+    expect(bufferSchemaProblems(null, ["youtube"])).toHaveLength(base);
+  });
+
+  it("an ERROR (a refusal) settles the slot and alerts once", () => {
+    const now = at("2026-12-22T19:50:00Z");
+    const r = row({ channel: "youtube", kind: "reel", status: "ERROR", note: "refused, not retried: x", slot_at: "2026-12-22T20:42:00.000Z", updated_at: "2026-12-22T19:45:00.000Z" });
+    expect(reelChannelsPending(now, [r], ["youtube"], "2026-12-22T20:42:00.000Z")).toBe(false);
+    const alerts = channelAlerts(now, [r], ["youtube"], []);
+    expect(newAlerts(now, alerts).map((a) => a.message)).toEqual([`youtube ${DAILY}: ERROR: refused, not retried: x`]);
+    expect(newAlerts(at("2026-12-22T20:00:00Z"), alerts)).toEqual([]); // once
   });
 });

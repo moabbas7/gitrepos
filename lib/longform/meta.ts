@@ -63,7 +63,7 @@ export function tags(s: Script, own: string): string[] {
 
 export interface InsertBody {
   snippet: { title: string; description: string; tags: string[]; categoryId: string; defaultLanguage: string; defaultAudioLanguage: string };
-  status: { privacyStatus: "private"; publishAt?: string; selfDeclaredMadeForKids: false; containsSyntheticMedia: false; embeddable: true; license: "youtube" };
+  status: { privacyStatus: "private" | "public"; publishAt?: string; selfDeclaredMadeForKids: false; containsSyntheticMedia: false; embeddable: true; license: "youtube" };
   paidProductPlacementDetails: { hasPaidProductPlacement: false };
 }
 

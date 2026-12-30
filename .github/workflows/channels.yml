@@ -1,9 +1,11 @@
 name: channels (TikTok / YouTube draft test)
 
-# One Buffer draft test for TikTok or YouTube, by hand only: finds the channel (service + exact handle
-# from config/channels.json), prints its Buffer id, uploads the newest carousel or reel, creates one
-# draft, reads it back and deletes it. Nothing is scheduled, published or stored. The run is red if
-# anything isn't as it should be.
+# Draft test, by hand only. TikTok: finds the channel in Buffer (service + exact handle from
+# config/channels.json), prints its Buffer id, uploads the newest carousel or reel, creates one draft,
+# reads it back and deletes it. youtube-reel: Shorts are uploaded with the YouTube API, not through
+# Buffer, so it checks the YOUTUBE_* keys belong to the channel and prints the Short it would upload
+# for the newest READY reel; nothing is uploaded. Nothing is scheduled, published or stored. The run
+# is red if anything isn't as it should be.
 #
 # The posts themselves are made by the social, extras and reels workflows, for each channel whose
 # mode in config/channels.json is "live".
@@ -11,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       test:
-        description: "What to test (one draft, then deleted)"
+        description: "What to test (TikTok: one draft, then deleted; YouTube: keys and Short, no upload)"
         type: choice
         options: [tiktok-carousel, tiktok-reel, youtube-reel]
         default: tiktok-carousel
@@ -33,6 +35,9 @@ jobs:
       GDRIVE_REELS_FOLDER_ID: ${{ vars.GDRIVE_REELS_FOLDER_ID }}
       GDRIVE_REELS_LOG_FILE_ID: ${{ vars.GDRIVE_REELS_LOG_FILE_ID }}
       BUFFER_API_KEY: ${{ secrets.BUFFER_API_KEY }}
+      YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+      YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+      YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       D1_DATABASE_ID: ${{ secrets.D1_DATABASE_ID }}

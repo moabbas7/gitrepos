@@ -7,18 +7,23 @@
  *
  * Env: GDRIVE_SA_KEY (service-account JSON, drive.readonly), GDRIVE_REELS_FOLDER_ID and
  * GDRIVE_REELS_LOG_FILE_ID (Actions variables, never in the repo), BUFFER_API_KEY (draft/live),
- * Cloudflare D1 credentials. REELS_NOW: local testing only (pretend it's another time).
+ * YOUTUBE_CLIENT_ID / YOUTUBE_CLIENT_SECRET / YOUTUBE_REFRESH_TOKEN (Shorts, uploaded with the YouTube
+ * API), Cloudflare D1 credentials. REELS_NOW: local testing only (pretend it's another time).
+ * REELS_YOUTUBE_CATCH_UP=1 (manual runs): one catch-up Short, public at once, for each of today's
+ * reels whose Short never went out (lib/channels/run.ts catchUpShorts).
  * Nothing secret is printed: every line goes through redact(), and the Drive IDs are registered
  * before use.
  *
- * The reel then also goes to TikTok and YouTube (config/channels.json, lib/channels/run.ts).
+ * The reel then also goes to TikTok (Buffer) and YouTube (YouTube API) (config/channels.json,
+ * lib/channels/run.ts).
  */
 import { appendFileSync, readFileSync } from "node:fs";
 import { ReelBuffer } from "@/lib/reels/buffer-video";
 import { parseReelsConfig } from "@/lib/reels/config";
 import { CHANNELS } from "@/lib/channels/config";
 import { channelFinder } from "@/lib/channels/push";
-import { modesLine, runReelChannels } from "@/lib/channels/run";
+import { catchUpShorts, modesLine, runReelChannels } from "@/lib/channels/run";
+import { Youtube } from "@/lib/longform/youtube";
 import { redact } from "@/lib/reels/redact";
 import { runReels } from "@/lib/reels/run";
 import { SOCIAL } from "@/lib/social/config";
@@ -79,11 +84,18 @@ async function cli() {
   if (mode === "live") {
     const out: string[] = [];
     const c = await runJob("reels:channels", async (ctx) => {
-      out.push("", "### Reels: TikTok and YouTube", "", `Modes: ${modesLine({ cfg: CHANNELS })}.`, "");
+      out.push("", "### Reels: TikTok (Buffer) and YouTube (YouTube API)", "", `Modes: ${modesLine({ cfg: CHANNELS })}.`, "");
       try {
         const buffer = env.BUFFER_API_KEY ? new ReelBuffer({ apiKey: env.BUFFER_API_KEY }) : null;
         const instagramId = SOCIAL.channels.find((x) => x.service === "instagram")?.id ?? cfg.channel.id;
-        const bad = await runReelChannels({ db: ctx.jobDb.ops, now, sleep, buffer, cfg: CHANNELS, find: channelFinder(buffer, CHANNELS, instagramId), report: (l) => out.push(l) }, cfg, drive);
+        const keys = { clientId: env.YOUTUBE_CLIENT_ID ?? "", clientSecret: env.YOUTUBE_CLIENT_SECRET ?? "", refreshToken: env.YOUTUBE_REFRESH_TOKEN ?? "" };
+        const youtube = keys.clientId && keys.clientSecret && keys.refreshToken ? new Youtube({ keys, sleep }) : null;
+        const deps = { db: ctx.jobDb.ops, now, sleep, buffer, youtube, cfg: CHANNELS, find: channelFinder(buffer, CHANNELS, instagramId), report: (l: string) => void out.push(l) };
+        let bad = await runReelChannels(deps, cfg, drive);
+        if (env.REELS_YOUTUBE_CATCH_UP === "1") {
+          out.push("", "#### YouTube catch-up", "");
+          bad += await catchUpShorts(deps, cfg, drive);
+        }
         if (bad) ctx.setStatus("partial");
       } catch (e) {
         out.push(`**Error:** ${redact(e)}`);

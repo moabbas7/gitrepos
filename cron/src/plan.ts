@@ -448,6 +448,9 @@ export interface ChannelPostRow extends ExtrasPostRow {
   kind: string;
   date_uk: string;
   attempts: number;
+  /** buffer | youtube (a Short uploaded with the YouTube API); absent before migration 0011. */
+  via?: string;
+  youtube_id?: string | null;
 }
 
 /** An Instagram post that went into Buffer, so each live channel should have it too. */
@@ -490,7 +493,7 @@ export function channelAlerts(now: Date, rows: readonly ChannelPostRow[], live: 
     // Taken back on purpose (skip-post, hidden repo) is fine; a posting limit isn't.
     else if (r.status === "SKIPPED" && !(r.note ?? "").startsWith("removed:")) add(`${label}: not posted${note}`, Date.parse(r.updated_at));
     else if (["FAILED", "PREPARING"].includes(r.status) && slot <= t) add(`${label}: did not go out${note}`, slot);
-    else if (["SCHEDULED", "IN_FLIGHT"].includes(r.status) && slot + ALERT_AFTER_MS <= t) add(`${label}: not confirmed sent by Buffer`, slot + ALERT_AFTER_MS);
+    else if (["SCHEDULED", "IN_FLIGHT"].includes(r.status) && slot + ALERT_AFTER_MS <= t) add(`${label}: ${r.via === "youtube" ? "not confirmed public on YouTube" : "not confirmed sent by Buffer"}`, slot + ALERT_AFTER_MS);
   }
   for (const n of live) {
     const mine = rows.filter((r) => r.channel === n);
@@ -552,7 +555,6 @@ export const BUFFER_SCHEMA_QUERY = `query {
   VideoAssetInput: __type(name: "VideoAssetInput") { inputFields { name } }
   SchedulingType: __type(name: "SchedulingType") { enumValues { name } }
   TikTokPostMetadataInput: __type(name: "TikTokPostMetadataInput") { inputFields { name } }
-  YoutubePostMetadataInput: __type(name: "YoutubePostMetadataInput") { inputFields { name } }
 }`;
 
 type SchemaData = {
@@ -561,7 +563,6 @@ type SchemaData = {
   VideoAssetInput?: { inputFields: { name: string }[] } | null;
   SchedulingType?: { enumValues: { name: string }[] } | null;
   TikTokPostMetadataInput?: { inputFields: { name: string }[] } | null;
-  YoutubePostMetadataInput?: { inputFields: { name: string }[] } | null;
 };
 
 /** Fields we set on CreatePostInput (any other required field without a default is a problem). */
@@ -578,7 +579,7 @@ export function bufferSchemaProblems(data: SchemaData | null | undefined, live: 
   if (!has(data?.VideoAssetInput, "id")) p.push('VideoAssetInput has no "id" (reels)');
   if (!data?.SchedulingType?.enumValues?.some((v) => v.name === "automatic")) p.push('SchedulingType has no "automatic"');
   if (live.includes("tiktok") && !has(data?.TikTokPostMetadataInput, "title")) p.push('TikTokPostMetadataInput has no "title"');
-  if (live.includes("youtube")) for (const f of ["type", "title", "categoryId", "privacy", "madeForKids"]) if (!has(data?.YoutubePostMetadataInput, f)) p.push(`YoutubePostMetadataInput has no "${f}"`);
+  // YouTube Shorts are uploaded with the YouTube API, not through Buffer: no Buffer fields to check.
   return p;
 }
 

@@ -7,7 +7,8 @@
  * (or the repo's stored summary/description), and links. Hidden repos (spam/blocklist) are dropped.
  *
  * Reels (reels_journal, live mode) appear once scheduled in Buffer, with their one repo, so the
- * LINK comment-to-DM flow that points here covers them too.
+ * LINK comment-to-DM flow that points here covers them too. Once the reel's YouTube Short is public
+ * (channel_posts), it links to it.
  *
  * Launch posts (launch_posts, live mode) appear the same way, with the link to the announcement and
  * any related repos. Dry-run ones never do.
@@ -18,6 +19,7 @@
 import { isHidden, type HiddenSet } from "./hidden";
 
 export const LATEST_DAYS = 14;
+const YOUTUBE_ID = /^[A-Za-z0-9_-]{11}$/;
 /** Statuses that are on Instagram or queued to be. Skipped/failed/missed posts never went out. */
 export const LATEST_STATUSES = ["generated", "pushed", "published"] as const;
 /** Cover thumbnails emitted by scripts/emit-static.tsx: public/latest/<id>.webp. */
@@ -41,7 +43,7 @@ export interface LatestPost {
   /** Cover slide (remote PNG); the page prefers the local thumbnail when the build made one. */
   coverUrl: string | null;
   repos: LatestRepo[];
-  /** Launch posts: the announcement. Videos: YouTube. */
+  /** Launch posts: the announcement. Videos and reels with a public Short: YouTube. */
   source?: { url: string; label: string };
 }
 
@@ -73,6 +75,8 @@ export interface LatestSourceReel {
   repoUrl: string;
   title: string | null;
   thumbnailUrl: string | null;
+  /** The reel's YouTube Short, once public. */
+  youtubeId?: string | null;
 }
 
 /** Reel ids are slug-safe (the thumbnail step only takes [a-z0-9-] ids). */
@@ -157,7 +161,7 @@ export function buildLatest(
     out.push({ id: l.id, kind: "launch", slotAt: l.slotAt, title: l.title, coverUrl: l.coverUrl, repos: visible(l.repos, () => null), source: { url: l.sourceUrl, label: l.sourceLabel } });
   }
   for (const v of opts.videos ?? []) {
-    if (Date.parse(v.slotAt) < from || !/^[A-Za-z0-9_-]{11}$/.test(v.youtubeId)) continue;
+    if (Date.parse(v.slotAt) < from || !YOUTUBE_ID.test(v.youtubeId)) continue;
     out.push({
       id: v.id,
       kind: "video",
@@ -183,6 +187,7 @@ export function buildLatest(
       title: oneLine(r.title) ?? "Reel",
       coverUrl: r.thumbnailUrl,
       repos: [{ id, owner, name, line: oneLine(info?.summary) ?? oneLine(info?.description), onSite: opts.onSite(owner, name) }],
+      ...(r.youtubeId && YOUTUBE_ID.test(r.youtubeId) ? { source: { url: `https://www.youtube.com/shorts/${r.youtubeId}`, label: "YouTube" } } : {}),
     });
   }
   return out.sort((a, b) => b.slotAt.localeCompare(a.slotAt));

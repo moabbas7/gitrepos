@@ -333,25 +333,28 @@ Workflow `extras.yml`, job `jobs/extras.ts`. Each has a `mode` you switch by han
 
 ### TikTok and YouTube
 
-The same posts also go to TikTok [@gitrepos.si](https://www.tiktok.com/@gitrepos.si) and YouTube [@gitrepos_si](https://www.youtube.com/@gitrepos_si), at the same time as on Instagram. Settings: `config/channels.json`. Code: `lib/channels/`.
+The same posts also go to TikTok [@gitrepos.si](https://www.tiktok.com/@gitrepos.si) and YouTube [@gitrepos_si](https://www.youtube.com/@gitrepos_si), at the same time as on Instagram. TikTok goes through Buffer. YouTube Shorts are uploaded straight to the channel with the YouTube Data API (`lib/channels/shorts.ts`, the same `YOUTUBE_*` keys as the weekly video), because Buffer's free plan stopped publishing to YouTube in Dec 2026. Settings: `config/channels.json`. Code: `lib/channels/`.
 
 | Post | TikTok | YouTube | Sent by |
 |---|---|---|---|
 | Daily carousel, Friday recap | photo post | – | `social` (job run `social:channels`) |
 | Launch post | photo post | – | `extras` (`extras:channels`) |
-| Reel, 20:42 daily; 06:21 Tue/Thu/Sat/Sun | video | Short, public (2 per 24 h; long-form uploads don't count) | `reels` (`reels:channels`) |
+| Reel, 20:42 daily; 06:21 Tue/Thu/Sat/Sun | video | Short, private with publish time = the slot (at most 3 per UK day) | `reels` (`reels:channels`) |
 | Promo Story, `post-now` | – | – | Instagram only |
 
 - **`mode` per channel**, switched by hand: `draft` sends nothing from the scheduled runs, only the draft test uses the channel. `live` posts. Going back to `draft` doesn't remove a post that is already in Buffer; it is still followed up.
-- **Finding the channel:** by service and exact handle, in the Buffer organisation that has the Instagram channel. Buffer shows the YouTube channel without a handle, so it is then matched by its exact name (`youtube.name`, ignoring case). Anything but exactly one match fails the run. Once `id` is set in the config, it must be that channel.
+- **Finding the channel:** TikTok by service and exact handle, in the Buffer organisation that has the Instagram channel; anything but exactly one match fails the run, and once `id` is set in the config it must be that channel. YouTube: before each upload the keys must belong to `@gitrepos_si` (`youtube.handle`). `youtube.name` and `youtube.id` are only used to read stats from Buffer.
 - **Independent of Instagram:** they run after the Instagram step, in their own job run and D1 table (`channel_posts`, one row per post and channel). A problem there turns the run red but never touches the Instagram post, nor the other channel. TikTok still gets a carousel if Instagram's push failed.
 - **Text:** the "Comment LINK" line becomes `All links: gitrepos.dpdns.org/latest`, the rest stays. Without a "Comment LINK" line, or with one below the hashtags, it goes above the hashtags. YouTube also gets `#shorts`, and a title from the first caption line (whole words, at most 100 characters). TikTok's last slide says the same instead of "Comment LINK"; its slides are sent as JPG.
-- **Never twice, and only automatic:** same life cycle as launch posts. The row is written first, Buffer's create call is made once, and the post is read back. One that Buffer would only remind you about, or that has the wrong time, media, title or privacy, is deleted and flagged on `/health` (`NEEDS_REVIEW`).
-- **YouTube limit:** Buffer's free plan allows 2 posts per channel in 24 hours. Before each Short, everything on the channel within 24 hours is counted, also posts you added in Buffer yourself. Over the limit, the Short is not posted (`SKIPPED`) and `/health` says so.
+- **Never twice, and only automatic (TikTok):** same life cycle as launch posts. The row is written first, Buffer's create call is made once, and the post is read back. One that Buffer would only remind you about, or that has the wrong time or media, is deleted and flagged on `/health` (`NEEDS_REVIEW`).
+- **Never twice (YouTube):** the row is written and marked `IN_FLIGHT` before the one resumable upload: the same `reel.mp4`, the YouTube caption as its description, category 28, not made for kids, private with `publishAt` = the slot, so YouTube makes it public on time. It is read back right away (privacy, publish time, processing) and again after the slot, then `PUBLISHED` with its video id and link in `channel_posts`, on `/health` and on `/latest`. An upload whose answer was lost (`CHECK`) is only looked for by its tag (`gitrepos-<folder>-short`) among the channel's uploads, never sent again. Our YouTube permissions can't delete a video: take one back in YouTube Studio.
+- **Refusals aren't retried:** a refusal that won't change on retry (a Buffer refusal such as its plan error, a YouTube 4xx, keys of another channel, a video longer than a Short) is stored once as `ERROR` ("refused, not retried"). The Worker alerts once and stops dispatching for it, so there's one red run, not one every 10 minutes. Failures that may pass (timeouts, 5xx) are retried while the window is open.
+- **YouTube cap:** at most 3 Shorts per UK day (`youtube.maxPerUkDay`), counted from `channel_posts`. A 4th is not uploaded (`SKIPPED`). The long-form video doesn't count.
+- **YouTube catch-up:** **Actions → reels → Run workflow** with *YouTube catch-up* ticked uploads each of today's (UK) reels whose slot has passed and whose Short never went out, public at once. Only for reels Instagram scheduled, never twice for the same reel.
 - **Launch posts:** their related repos are re-checked (blocklist, spam guard, content filter) right before the TikTok post is sent.
 - **Taken back:** `skip-post`, or a repo that gets hidden before the slot, also removes a carousel from TikTok.
 - **`/health`** has a `channels` section with the last posts per channel (status, reason, link), and `alerts` lists the ones that failed or weren't confirmed sent.
-- **Draft test:** **Actions → channels → Run workflow**, then pick `tiktok-carousel`, `tiktok-reel` or `youtube-reel`. It prints the channel's id, uploads the newest carousel or reel, creates one Buffer draft, reads it back and deletes it. Nothing is scheduled or stored. Run it for a channel before switching it to `live`.
+- **Draft test:** **Actions → channels → Run workflow**, then pick `tiktok-carousel`, `tiktok-reel` or `youtube-reel`. TikTok: it prints the channel's id, uploads the newest carousel or reel, creates one Buffer draft, reads it back and deletes it. `youtube-reel` checks the keys belong to `@gitrepos_si` and prints the Short it would upload (title, description, settings). It uploads nothing. Nothing is scheduled or stored.
 
 ### Auto-learn loop
 
@@ -517,7 +520,7 @@ In the repo, go to **Settings → Secrets and variables → Actions**.
 | `GH_PAT` | optional, from step 3. The name can't start with `GITHUB_` |
 | `GEMINI_API_KEY` | optional, from step 4 (summaries, digest intros, carousel copy, competitor notes) |
 | `BUFFER_API_KEY` | for Instagram carousels (see "Buffer setup") |
-| `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `YOUTUBE_REFRESH_TOKEN` | for the weekly video, from `npm run youtube:auth` (see "Long-form YouTube") |
+| `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `YOUTUBE_REFRESH_TOKEN` | for the weekly video and the reels' Shorts, from `npm run youtube:auth` (see "Long-form YouTube") |
 | `CF_ANALYTICS_TOKEN` | optional, `/latest` visits in the learning report (see "Auto-learn loop") |
 
 The site URL isn't a variable: it's `SITE_URL` in `lib/site.ts`. A leftover `NEXT_PUBLIC_SITE_URL` variable is ignored by the workflows and can be deleted.

@@ -715,6 +715,10 @@ describe("/latest reels", () => {
       },
     ]);
     expect(reelLatestId("gitrepos_insta_001")).toMatch(/^[a-z0-9-]+$/);
+    // Once its YouTube Short is public, it links to it like the long-form video.
+    const yt = buildLatest([], { ...opts, hidden: { ids: new Set(), names: new Set() }, reels: [{ ...reels[0], youtubeId: "vid00000001" }], reelRepos });
+    expect(yt[0].source).toEqual({ url: "https://www.youtube.com/shorts/vid00000001", label: "YouTube" });
+    expect(buildLatest([], { ...opts, hidden: { ids: new Set(), names: new Set() }, reels: [{ ...reels[0], youtubeId: "bad id" }], reelRepos })[0].source).toBeUndefined();
     expect(buildLatest([], { ...opts, hidden: { ids: new Set([42]), names: new Set() }, reels, reelRepos })).toEqual([]);
   });
 });

@@ -17,7 +17,11 @@ export interface ChannelSettings {
 
 export interface ChannelsConfig {
   tiktok: ChannelSettings & { maxImages: number };
-  youtube: ChannelSettings & { categoryId: string; maxPer24h: number };
+  /**
+   * Shorts are uploaded with the YouTube Data API (lib/channels/shorts.ts), not through Buffer; `name`
+   * and `id` are only used to read the channel's stats from Buffer (lib/learning).
+   */
+  youtube: ChannelSettings & { categoryId: string; maxPerUkDay: number };
 }
 
 export function parseChannelsConfig(raw: unknown): ChannelsConfig {
@@ -37,8 +41,8 @@ export function parseChannelsConfig(raw: unknown): ChannelsConfig {
   const max = c?.tiktok?.maxImages;
   if (!Number.isInteger(max) || max! < 2 || max! > 35) errors.push("tiktok.maxImages must be 2-35 (Buffer's limit is 35)");
   if (!/^\d+$/.test(String(c?.youtube?.categoryId))) errors.push("youtube.categoryId must be a YouTube category id");
-  const per = c?.youtube?.maxPer24h;
-  if (!Number.isInteger(per) || per! < 1 || per! > 2) errors.push("youtube.maxPer24h must be 1 or 2 (Buffer's free plan allows 2)");
+  const per = c?.youtube?.maxPerUkDay;
+  if (!Number.isInteger(per) || per! < 1 || per! > 3) errors.push("youtube.maxPerUkDay must be 1-3 (a safety net: the reels need at most 2 a day)");
   if (errors.length) throw new Error(`config/channels.json: ${errors.join("; ")}`);
   return { tiktok: c!.tiktok!, youtube: c!.youtube! };
 }

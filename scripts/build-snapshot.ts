@@ -15,7 +15,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { getRepoByFullName, getRepoHistory, getReposByIds, latestRankingHistoryDate, listRankingHistory, trackingSince } from "@/lib/db/public";
-import { liveLaunchesBetween } from "@/lib/extras/store";
+import { liveLaunchesBetween, publicShorts } from "@/lib/extras/store";
 import { postsBetween } from "@/lib/social/store";
 import { filterHidden, hiddenHashes } from "@/lib/site-data/hidden";
 import { publicVideosSince } from "@/lib/longform/store";
@@ -118,6 +118,11 @@ main("build-snapshot", async (ctx) => {
     console.warn(`[build-snapshot] reels_journal unavailable: ${(e as Error)?.message ?? e}`);
     return [];
   });
+  // Their YouTube Shorts once public (uploaded with the YouTube API).
+  const shorts = await publicShorts(db, new Date(now.getTime() - LATEST_DAYS * 86_400_000)).catch((e) => {
+    console.warn(`[build-snapshot] channel_posts unavailable: ${(e as Error)?.message ?? e}`);
+    return new Map<string, string>();
+  });
   const reelRepos = new Map<string, { id: number; summary: string | null; description: string | null }>();
   for (const r of reels) {
     const parsed = r.repoUrl ? repoFromUrl(r.repoUrl) : null;
@@ -132,7 +137,7 @@ main("build-snapshot", async (ctx) => {
     onSite: (o, n) => builtPaths.has(repoPath(o, n)),
     launches,
     videos,
-    reels: reels.filter((r) => r.slotAt && r.repoUrl).map((r) => ({ folder: r.folder, slotAt: r.slotAt!, repoUrl: r.repoUrl!, title: r.title, thumbnailUrl: r.thumbnailUrl })),
+    reels: reels.filter((r) => r.slotAt && r.repoUrl).map((r) => ({ folder: r.folder, slotAt: r.slotAt!, repoUrl: r.repoUrl!, title: r.title, thumbnailUrl: r.thumbnailUrl, youtubeId: shorts.get(r.folder) ?? null })),
     reelRepos,
   });
 

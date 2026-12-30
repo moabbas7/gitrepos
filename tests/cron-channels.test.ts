@@ -5,7 +5,7 @@ import { claimExtra, updateExtra } from "@/lib/extras/store";
 import { insertRow } from "@/lib/reels/journal";
 
 vi.mock("../config/channels.json", () => ({
-  default: { tiktok: { mode: "live", handle: "gitrepos.si", id: null, maxImages: 35 }, youtube: { mode: "live", handle: "gitrepos_si", id: null, categoryId: "28", maxPer24h: 2 } },
+  default: { tiktok: { mode: "live", handle: "gitrepos.si", id: null, maxImages: 35 }, youtube: { mode: "live", handle: "gitrepos_si", id: null, categoryId: "28", maxPerUkDay: 3 } },
 }));
 vi.mock("../config/learning.json", () => ({ default: { learning: "on" } }));
 // Fixed modes, never the real files' (only Mir changes those).
@@ -104,11 +104,30 @@ describe("/health", () => {
     const res = await worker.fetch(new Request("https://w/health"), e);
     const h = (await res.json()) as { alerts: string[]; channels: Record<string, unknown> };
     expect(h.channels).toEqual({
-      tiktok: { mode: "live", handle: "@gitrepos.si", posts: [{ post: "gitrepos_insta_012", kind: "reel", at: "2026-12-22T20:42:00.000Z", status: "PUBLISHED", note: null, link: "https://t/1" }] },
-      youtube: { mode: "live", handle: "@gitrepos_si", posts: [{ post: "gitrepos_insta_012", kind: "reel", at: "2026-12-22T20:42:00.000Z", status: "NEEDS_REVIEW", note: "only a reminder", link: null }] },
+      tiktok: { mode: "live", handle: "@gitrepos.si", via: "Buffer", posts: [{ post: "gitrepos_insta_012", kind: "reel", at: "2026-12-22T20:42:00.000Z", status: "PUBLISHED", note: null, link: "https://t/1" }] },
+      youtube: { mode: "live", handle: "@gitrepos_si", via: "YouTube Data API", posts: [{ post: "gitrepos_insta_012", kind: "reel", at: "2026-12-22T20:42:00.000Z", status: "NEEDS_REVIEW", note: "only a reminder", link: null }] },
     });
     expect(h.alerts).toContain("youtube gitrepos_insta_012: NEEDS_REVIEW: only a reminder");
     expect(h.alerts.join()).not.toMatch(/unreadable|tiktok/);
+  });
+
+  it("shows a Short uploaded with the YouTube API with its video id, and a refusal once", async () => {
+    const now = new Date("2026-12-22T21:30:00Z");
+    vi.useFakeTimers({ now, toFake: ["Date"] });
+    network(now);
+    const { db, env: e } = env();
+    await reel(db, "2026-12-22");
+    const key = { id: "gitrepos_insta_012:youtube", mode: "live" as const };
+    await claimExtra(db, "channel_posts", { ...key, post_id: "gitrepos_insta_012", channel: "youtube", kind: "reel", date_uk: "2026-12-22", slot_at: "2026-12-22T20:42:00.000Z", via: "youtube" }, now);
+    await updateExtra(db, "channel_posts", key, { status: "PUBLISHED", youtube_id: "vid00000001", link: "https://www.youtube.com/shorts/vid00000001", note: null }, now);
+    const h = (await (await worker.fetch(new Request("https://w/health"), e)).json()) as { alerts: string[]; channels: { youtube: { posts: unknown[] } }; reels: { today: Record<string, unknown> } };
+    expect(h.channels.youtube.posts[0]).toMatchObject({ status: "PUBLISHED", via: "youtube api", youtubeId: "vid00000001", link: "https://www.youtube.com/shorts/vid00000001" });
+    expect(h.reels.today.evening).toMatchObject({ youtube: { status: "PUBLISHED", youtubeId: "vid00000001" } });
+    expect(h.alerts.join()).not.toMatch(/youtube/);
+
+    await updateExtra(db, "channel_posts", key, { status: "ERROR", youtube_id: null, link: null, note: "refused, not retried: YouTube answered HTTP 400" }, now);
+    const r = (await (await worker.fetch(new Request("https://w/health"), e)).json()) as { alerts: string[] };
+    expect(r.alerts).toContain("youtube gitrepos_insta_012: ERROR: refused, not retried: YouTube answered HTTP 400");
   });
 });
 

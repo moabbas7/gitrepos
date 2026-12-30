@@ -9,11 +9,20 @@ name: reels (Instagram reels via Buffer)
 #
 # Manual dry run (Actions -> reels -> Run workflow, dry_run ticked): reads the log and today's
 # reel, reports what it finds, makes no Buffer calls. Outside the window it records nothing.
+#
+# The reel then goes to TikTok through Buffer and to YouTube as a Short uploaded with the YouTube
+# Data API (the long-form video's YOUTUBE_* secrets; lib/channels/shorts.ts).
+# YouTube catch-up (ticked by hand, live mode): one upload, public at once, for each of today's (UK)
+# reels whose slot has passed and whose Short never went out. At most once per reel.
 on:
   workflow_dispatch:
     inputs:
       dry_run:
         description: "Force dry-run: read Drive and report, no Buffer calls"
+        type: boolean
+        default: false
+      youtube_catch_up:
+        description: "YouTube catch-up: upload today's missed Shorts now (once per reel)"
         type: boolean
         default: false
 
@@ -36,11 +45,15 @@ jobs:
       GDRIVE_REELS_FOLDER_ID: ${{ vars.GDRIVE_REELS_FOLDER_ID }}
       GDRIVE_REELS_LOG_FILE_ID: ${{ vars.GDRIVE_REELS_LOG_FILE_ID }}
       BUFFER_API_KEY: ${{ secrets.BUFFER_API_KEY }}
+      YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+      YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+      YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       D1_DATABASE_ID: ${{ secrets.D1_DATABASE_ID }}
       D1_DAILY_WRITE_BUDGET: ${{ vars.D1_DAILY_WRITE_BUDGET || '80000' }}
       REELS_DRY_RUN: ${{ inputs.dry_run && '1' || '' }}
+      REELS_YOUTUBE_CATCH_UP: ${{ inputs.youtube_catch_up && '1' || '' }}
     steps:
       # The repo is public, so its Actions logs are too: never show the Drive IDs.
       - name: Mask Drive IDs

@@ -3,13 +3,15 @@
  *
  *   npx tsx jobs/channels.ts <tiktok-carousel | tiktok-reel | youtube-reel>
  *
- * One Buffer draft, read back and deleted (lib/channels/draft-test.ts). The normal posts are made by
+ * TikTok: one Buffer draft, read back and deleted. YouTube: the keys' channel and the Short it would
+ * upload, nothing uploaded (lib/channels/draft-test.ts). The normal posts are made by
  * jobs/social.ts, jobs/extras.ts and jobs/reels.ts once a channel is live in config/channels.json.
  */
 import { appendFileSync } from "node:fs";
 import { CHANNELS } from "@/lib/channels/config";
 import { DRAFT_TESTS, runDraftTest, type DraftTest } from "@/lib/channels/draft-test";
 import { channelFinder } from "@/lib/channels/push";
+import { Youtube } from "@/lib/longform/youtube";
 import { ReelBuffer } from "@/lib/reels/buffer-video";
 import { redact } from "@/lib/reels/redact";
 import { SOCIAL } from "@/lib/social/config";
@@ -29,12 +31,15 @@ async function cli() {
   await main("channels:draft", async (ctx) => {
     const lines = [`### Draft test: ${test}`, ""];
     const buffer = env.BUFFER_API_KEY ? new ReelBuffer({ apiKey: env.BUFFER_API_KEY }) : null;
+    const keys = { clientId: env.YOUTUBE_CLIENT_ID ?? "", clientSecret: env.YOUTUBE_CLIENT_SECRET ?? "", refreshToken: env.YOUTUBE_REFRESH_TOKEN ?? "" };
+    const youtube = keys.clientId && keys.clientSecret && keys.refreshToken ? new Youtube({ keys }) : null;
     const ok = await runDraftTest(
       {
         db: ctx.jobDb.ops,
         now: () => new Date(),
         sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
         buffer,
+        youtube,
         cfg: CHANNELS,
         find: channelFinder(buffer, CHANNELS, SOCIAL.channels.find((c) => c.service === "instagram")?.id ?? ""),
         report: (l) => lines.push(l),

@@ -15,9 +15,10 @@
  *  - 30 min after a live reel's publish time, dispatches reels.yml once more to read it back.
  *  - Extras: dispatches extras.yml hourly 08:00–20:00 UK (launch check + promo Story), and once 30 min
  *    after each live launch post or Story to read it back.
- *  - TikTok and YouTube (config/channels.json, D1 channel_posts) are posted by the same workflows; the
- *    Worker keeps dispatching reels.yml while a live channel still needs today's reel, and shows and
- *    alerts on them per channel.
+ *  - TikTok and YouTube (config/channels.json, D1 channel_posts) are posted by the same workflows (TikTok
+ *    through Buffer, YouTube Shorts with the YouTube API); the Worker keeps dispatching reels.yml while a
+ *    live channel still needs today's reel, and shows and alerts on them per channel. A refusal that
+ *    won't change on retry is ERROR: one alert, no more dispatches for it.
  *  - Learning: dispatches learn.yml once a day from 02:00 UK (retried hourly until 05:00 while there is
  *    no report), and shows its last report (D1 learn_reports) and competitor readings (competitor_reads).
  *  - Long-form video: dispatches longform.yml for the weekly render (Saturday 10:00 UK, retried until
@@ -205,7 +206,7 @@ const LIVE_CHANNELS = CHANNEL_NAMES.filter((n) => channelsConfig[n].mode === "li
 async function channelRows(env: Env, now: Date): Promise<ChannelPostRow[]> {
   const from = new Date(now.getTime() - 4 * 86_400_000).toISOString();
   return (
-    await env.DB.prepare("SELECT id, post_id, channel, kind, date_uk, slot_at, status, note, link, attempts, updated_at FROM channel_posts WHERE slot_at >= ? ORDER BY slot_at").bind(from).all<ChannelPostRow>()
+    await env.DB.prepare("SELECT id, post_id, channel, kind, date_uk, slot_at, status, note, link, attempts, updated_at, via, youtube_id FROM channel_posts WHERE slot_at >= ? ORDER BY slot_at").bind(from).all<ChannelPostRow>()
   ).results;
 }
 
@@ -238,6 +239,7 @@ async function channelsHealth(env: Env, now: Date) {
       {
         mode: channelsConfig[n].mode,
         handle: `@${channelsConfig[n].handle}`,
+        via: n === "youtube" ? "YouTube Data API" : "Buffer",
         ...(error
           ? { error }
           : {
@@ -245,7 +247,7 @@ async function channelsHealth(env: Env, now: Date) {
                 .filter((r) => r.channel === n)
                 .slice(-6)
                 .reverse()
-                .map((r) => ({ post: r.post_id, kind: r.kind, at: r.slot_at, status: r.status, note: r.note?.slice(0, 200) ?? null, link: r.link })),
+                .map((r) => ({ post: r.post_id, kind: r.kind, at: r.slot_at, status: r.status, note: r.note?.slice(0, 200) ?? null, link: r.link, ...(r.via === "youtube" ? { via: "youtube api", youtubeId: r.youtube_id ?? null } : {}) })),
             }),
       },
     ]),
@@ -576,7 +578,7 @@ async function reelsHealth(env: Env, now: Date) {
         const at = reelSlotAt(date, s);
         const ch = (n: string) => {
           const r = channels.find((x) => x.channel === n && Date.parse(x.slot_at) === Date.parse(at));
-          return r ? { status: r.status, note: short(r.note), link: r.link } : "no post yet";
+          return r ? { status: r.status, note: short(r.note), link: r.link, ...(r.via === "youtube" ? { youtubeId: r.youtube_id ?? null } : {}) } : "no post yet";
         };
         return [s.slot, { publish: `${s.time} UK`, readyBy: `${s.readyBy} UK`, folder: ig?.folder ?? null, instagram: ig ? { status: ig.status, note: short(ig.note) } : "no entry yet", tiktok: ch("tiktok"), youtube: ch("youtube") }];
       }),

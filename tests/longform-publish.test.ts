@@ -140,6 +140,12 @@ describe("upload", () => {
     expect((await t.fresh()).note).toContain("invalidTitle");
     expect(await claimVideo(t.db, { id: `longform-${SUNDAY}`, mode: "private", week: SUNDAY, publishAt: PUBLISH }, new Date(AT.getTime() + MIN))).not.toBeNull();
   });
+  it("a refused upload carries YouTube's status, so a 4xx is known not to change on retry", async () => {
+    const yt = fakeYoutube({ fault: "refuse" });
+    const body = { snippet: { title: "t", description: "d", tags: [], categoryId: "28", defaultLanguage: "en", defaultAudioLanguage: "en" }, status: { privacyStatus: "public" as const, selfDeclaredMadeForKids: false as const, containsSyntheticMedia: false as const, embeddable: true as const, license: "youtube" as const }, paidProductPlacementDetails: { hasPaidProductPlacement: false as const } };
+    expect(await yt.youtube.upload(body, SIZE, async (a, b) => new Uint8Array(b - a), { notify: true })).toMatchObject({ kind: "failed", status: 400, message: expect.stringContaining("invalidTitle") });
+    expect(await fakeYoutube({ fault: "cut" }).youtube.upload(body, SIZE, async (a, b) => new Uint8Array(b - a), { notify: true })).toMatchObject({ kind: "uploaded" });
+  });
   it("lost answer: CHECK, never uploaded again, found later by its tag", async () => {
     const yt = fakeYoutube({ fault: "lost-answer-created" });
     const t = await setup("live", yt);
@@ -280,7 +286,7 @@ function fakeBuffer(o: { lose?: boolean; atLimit?: boolean; others?: { channelId
 }
 
 describe("teasers", () => {
-  const channels = (tiktok: "draft" | "live" = "live") => parseChannelsConfig({ ...channelsJson, tiktok: { ...channelsJson.tiktok, mode: tiktok, id: null } });
+  const channels = (tiktok: "draft" | "live" = "live") => parseChannelsConfig({ ...channelsJson, tiktok: { ...channelsJson.tiktok, mode: tiktok, id: null }, youtube: { ...channelsJson.youtube, mode: "draft" } });
   async function start(b: ReturnType<typeof fakeBuffer>, mode: LongMode = "live", tiktok: "draft" | "live" = "live") {
     const t = await setup(mode, null);
     const d: TeaserDeps = { db: t.db, now: () => t.clock.now, sleep: async () => {}, buffer: b.buffer, cfg: LONGFORM, channels: channels(tiktok), instagramId: IG, report: (l) => t.lines.push(l) };

@@ -53,7 +53,7 @@ function Post({ post, eager }: { post: LatestPost; eager: boolean }) {
               rel="noopener"
               className="group inline-flex items-center gap-0.5 rounded-sm font-medium text-g1 decoration-g1 underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-g1"
             >
-              {post.kind === "video" ? "Watch the video on" : "Read the announcement on"} {post.source.label}
+              {post.kind === "video" ? "Watch the video on" : post.kind === "reel" ? "Watch the Short on" : "Read the announcement on"} {post.source.label}
               <ArrowUpRight
                 className="size-3.5 transition-transform duration-200 ease-gr group-hover:translate-x-0.5 group-hover:-translate-y-0.5 motion-reduce:transition-none motion-reduce:group-hover:translate-none"
                 aria-hidden

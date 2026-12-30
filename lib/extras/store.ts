@@ -50,6 +50,9 @@ export interface ChannelRow extends BaseRow {
   title: string | null;
   caption: string | null;
   media: number;
+  /** buffer: sent through Buffer (buffer_post_id). youtube: a Short uploaded with the YouTube API (youtube_id). */
+  via: "buffer" | "youtube";
+  youtube_id: string | null;
 }
 
 export const getExtra = <T extends BaseRow>(db: Db, table: ExtrasTable, id: string, mode: ExtrasMode) =>
@@ -83,7 +86,7 @@ export async function updateExtra(
   db: Db,
   table: ExtrasTable,
   key: { id: string; mode: ExtrasMode },
-  set: Partial<Pick<LaunchRow, "status" | "buffer_post_id" | "link" | "note" | "slide_urls" | "caption"> & Pick<ChannelRow, "title" | "media">>,
+  set: Partial<Pick<LaunchRow, "status" | "buffer_post_id" | "link" | "note" | "slide_urls" | "caption"> & Pick<ChannelRow, "title" | "media" | "youtube_id">>,
   now: Date,
 ): Promise<void> {
   const names = Object.keys(set) as (keyof typeof set)[];
@@ -100,6 +103,15 @@ export const openExtras = <T extends BaseRow = ExtrasRow>(db: Db, table: ExtrasT
   db.all<T>(`SELECT * FROM ${table} WHERE mode = 'live' AND status IN ('SCHEDULED', 'CHECK', 'IN_FLIGHT') AND slot_at >= ? ORDER BY slot_at`, [
     new Date(now.getTime() - 3 * 86_400_000).toISOString(),
   ]);
+
+/** YouTube Shorts of reels that YouTube has public (lib/channels/shorts.ts), for /latest: folder -> video id. */
+export async function publicShorts(db: Db, from: Date): Promise<Map<string, string>> {
+  const rows = await db.all<{ post_id: string; youtube_id: string }>(
+    "SELECT post_id, youtube_id FROM channel_posts WHERE channel = 'youtube' AND kind = 'reel' AND mode = 'live' AND status = 'PUBLISHED' AND youtube_id IS NOT NULL AND slot_at >= ?",
+    [from.toISOString()],
+  );
+  return new Map(rows.map((r) => [r.post_id, r.youtube_id]));
+}
 
 /** Live launch posts on or going to Instagram, for /latest. */
 export const liveLaunchesBetween = (db: Db, from: Date, to: Date) =>

@@ -35,7 +35,8 @@ export interface VideoState {
   seconds: number | null;
 }
 
-export type UploadResult = { kind: "uploaded"; id: string } | { kind: "failed"; message: string } | { kind: "unclear"; message: string };
+/** failed.status: YouTube's HTTP status when it refused the upload (a 4xx won't change on retry). */
+export type UploadResult = { kind: "uploaded"; id: string } | { kind: "failed"; message: string; status?: number } | { kind: "unclear"; message: string };
 
 /** Reads bytes [from, to) of the file. */
 export type ReadRange = (from: number, to: number) => Promise<Uint8Array>;
@@ -183,7 +184,7 @@ export class Youtube {
         body: JSON.stringify(body),
         signal: AbortSignal.timeout(60_000),
       });
-      if (!res.ok) return { kind: "failed", message: (await problem(res)).message };
+      if (!res.ok) return { kind: "failed", message: (await problem(res)).message, status: res.status };
       session = res.headers.get("location") ?? "";
       if (!/^https:\/\/[a-z0-9.-]+\.googleapis\.com\//.test(session)) return { kind: "failed", message: "YouTube gave no upload address" };
     } catch (e) {
@@ -197,6 +198,7 @@ export class Youtube {
     let at = 0;
     let sentAll = false;
     let last = "";
+    let refused: number | undefined;
     /** After a failure, first ask how much arrived. */
     let ask = false;
     for (let failures = 0; failures < 6; ) {
@@ -233,11 +235,14 @@ export class Youtube {
         continue;
       }
       last = (await problem(res)).message;
-      if (res.status < 500 && res.status !== 429 && res.status !== 408) break;
+      if (res.status < 500 && res.status !== 429 && res.status !== 408) {
+        refused = res.status;
+        break;
+      }
       ask = true;
       await pause(++failures);
     }
-    return sentAll ? { kind: "unclear", message: `the whole file was sent, but no answer came back (${last || "no response"})` } : { kind: "failed", message: `the upload stopped at ${Math.round(at / 1e6)} of ${Math.round(size / 1e6)} MB (${last || "no progress"})` };
+    return sentAll ? { kind: "unclear", message: `the whole file was sent, but no answer came back (${last || "no response"})` } : { kind: "failed", message: `the upload stopped at ${Math.round(at / 1e6)} of ${Math.round(size / 1e6)} MB (${last || "no progress"})`, ...(refused ? { status: refused } : {}) };
   }
 
   /** Null when set; otherwise why not. */
