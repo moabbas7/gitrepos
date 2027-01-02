@@ -6,6 +6,8 @@
  *   capture   pricing pages and pictures of the GitHub pages        (no secrets)
  *   script    prices, narration (Gemini), voice input
  *   (voice    jobs/longform/voice.py in a container, no secrets)
+ *   teaser    a line more or less when the teaser misses 30–45 s, voiced again (up to 3 times);
+ *             still wrong: the video goes out without a teaser      (no secrets)
  *   lipsync   mouth shapes for the cat (Rhubarb)                    (no secrets)
  *   browser   the browser Remotion draws with                       (no secrets)
  *   render    video, teaser, thumbnail, captions                    (no secrets)
@@ -31,7 +33,8 @@ import { followVideo, openVideos, publishVideo, type PublishDeps } from "@/lib/l
 import { RENDER_BUDGET_MIN } from "@/lib/longform/render";
 import { sampleScript, scriptErrors, tryCommand, writeScript, type RepoFacts, type Script } from "@/lib/longform/script";
 import { claimVideo, getVideo, pastVideos, sampleId, savePrices, teasersOf, updateVideo, weekScripts, type VideoRow } from "@/lib/longform/store";
-import { followTeasers, prepareTeasers, type TeaserDeps } from "@/lib/longform/teaser";
+import { followTeasers, prepareTeasers, skipTeasers, type TeaserDeps } from "@/lib/longform/teaser";
+import { teaserStep } from "@/lib/longform/teaser-fit";
 import { inRenderWindow, weekFor } from "@/lib/longform/time";
 import { clock, FPS, introErrors, srt, timingErrors, voiceInput, type Timings } from "@/lib/longform/timeline";
 import { recentRepoIds, variantById, variantOrder, type Variant } from "@/lib/longform/topics";
@@ -308,6 +311,43 @@ async function script() {
   });
 }
 
+/** The teaser never holds up the video: wrong length, a line more or less; still wrong, it is left out. */
+async function teaser() {
+  const t = read<Topic>("topic.json");
+  if (t.sample) return;
+  rmSync(at("voice-teaser.json"), { force: true });
+  const skip = (reason: string) => {
+    // Lip sync and render then leave the teaser out; publish says so on /health.
+    write("teaser-skip.txt", reason);
+    const v = read<ReturnType<typeof voiceInput>>("voice.json");
+    write("voice.json", { ...v, tracks: v.tracks.filter((x) => x.name !== "teaser") });
+    report(`- **Teaser left out**: ${reason}. The video goes out without it.`);
+  };
+  try {
+    if (existsSync(at("teaser-skip.txt"))) return;
+    if (env.LONGFORM_TEASER_SKIP) return skip(env.LONGFORM_TEASER_SKIP);
+    const s = read<Script>("script.json");
+    const { tries } = existsSync(at("teaser-fit.json")) ? read<{ tries: number }>("teaser-fit.json") : { tries: 0 };
+    const timings = read<Timings>("voice/teaser.json");
+    const step = teaserStep(s, timings, voiceInput(s, LONGFORM).tracks[1], tries);
+    if (step.kind === "skip") return skip(step.reason);
+    if (step.kind === "ok") {
+      if (tries) report(`- Teaser: ${Math.round(timings.total)} s after ${tries === 1 ? "one more voicing" : `${tries} more voicings`}`);
+      return;
+    }
+    const next = { ...s, teaser: step.lines };
+    const v = voiceInput(next, LONGFORM);
+    write("script.json", next);
+    write("voice.json", v);
+    write("voice-teaser.json", { voice: v.voice, tracks: v.tracks.filter((x) => x.name === "teaser") });
+    write("teaser-fit.json", { tries: tries + 1 });
+    report(`- ${step.note}`);
+  } catch (e) {
+    rmSync(at("voice-teaser.json"), { force: true });
+    skip(`the teaser could not be checked: ${redact((e as Error)?.message ?? e).slice(0, 200)}`);
+  }
+}
+
 /** Rhubarb Lip Sync (a downloaded program, RHUBARB) on both tracks; it also gets the spoken text. */
 async function lipsync() {
   const bin = env.RHUBARB;
@@ -338,7 +378,7 @@ async function render() {
   const tracks = voiceInput(s, LONGFORM, t.sample).tracks;
   const track = (name: string) => ({ timings: read<Timings>(`voice/${name}.json`), cues: read<{ mouthCues: Cue[] }>(`voice/${name}.mouth.json`).mouthCues });
   const video = track("video");
-  const teaser = t.sample ? null : track("teaser");
+  const teaser = t.sample || existsSync(at("teaser-skip.txt")) ? null : track("teaser");
   const bad = [...timingErrors(video.timings, tracks[0]), ...introErrors(s, video.timings), ...(teaser ? timingErrors(teaser.timings, tracks[1]) : [])];
   if (bad.length) throw new Error(`the voiceover is not right: ${bad.join("; ")}`);
   const b = await buildVideo({
@@ -408,10 +448,14 @@ async function publish() {
     } finally {
       closeSync(fd);
     }
-    if (t.mode === "live" && ["UPLOADED", "PUBLIC", "CHECK"].includes(status)) await prepareTeasers(teaserDeps(ctx.db), row, s, readFileSync(at("teaser.mp4")), HANDLE);
+    const skipped = existsSync(at("teaser-skip.txt")) ? readFileSync(at("teaser-skip.txt"), "utf8") : null;
+    if (t.mode === "live" && ["UPLOADED", "PUBLIC", "CHECK"].includes(status)) {
+      if (skipped) await skipTeasers(teaserDeps(ctx.db), row, s, skipped, HANDLE);
+      else await prepareTeasers(teaserDeps(ctx.db), row, s, readFileSync(at("teaser.mp4")), HANDLE);
+    }
     const after = await getVideo(ctx.db, t.id, t.mode);
     if (status !== "RENDERED" && !(status === "UPLOADED" || status === "PUBLIC")) ctx.setStatus("partial");
-    else if (after?.problem || after?.thumbnail === "failed" || (await teasersOf(ctx.db, t.id)).some((x) => x.status === "ERROR")) ctx.setStatus("partial");
+    else if (skipped || after?.problem || after?.thumbnail === "failed" || (await teasersOf(ctx.db, t.id)).some((x) => x.status === "ERROR")) ctx.setStatus("partial");
   });
 }
 
@@ -425,7 +469,7 @@ async function fail() {
   });
 }
 
-const STEPS: Record<string, () => Promise<void>> = { follow, topic, capture, script, lipsync, browser, render, publish, fail };
+const STEPS: Record<string, () => Promise<void>> = { follow, topic, capture, script, teaser, lipsync, browser, render, publish, fail };
 
 async function cli() {
   const step = STEPS[process.argv[2] ?? ""];

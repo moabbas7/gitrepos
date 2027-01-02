@@ -156,6 +156,21 @@ jobs:
             -v "$PWD/$LONGFORM_DIR/voice.json:/in.json:ro" -v "$PWD/$LONGFORM_DIR/voice:/out" \
             python:3.13-slim@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f \
             sh -c 'pip install -q --root-user-action=ignore --require-hashes -r /app/requirements.txt && python /app/voice.py /in.json /out /models'
+      # Teaser not 30-45 s: a line more or less, voiced again, at most 3 times. Still wrong, or the voice
+      # fails: the video goes out without a teaser. Never stops the run.
+      - name: Fit the teaser
+        if: steps.topic.outputs.go == 'true'
+        timeout-minutes: 20
+        run: |
+          for try in 1 2 3 4; do
+            npx tsx jobs/longform.ts teaser
+            [ -f "$LONGFORM_DIR/voice-teaser.json" ] || exit 0
+            docker run --rm -v "$PWD/jobs/longform:/app:ro" -v "$PWD/.data/kokoro:/models:ro" \
+              -v "$PWD/$LONGFORM_DIR/voice-teaser.json:/in.json:ro" -v "$PWD/$LONGFORM_DIR/voice:/out" \
+              python:3.13-slim@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f \
+              sh -c 'pip install -q --root-user-action=ignore --require-hashes -r /app/requirements.txt && python /app/voice.py /in.json /out /models' \
+              || { LONGFORM_TEASER_SKIP="the teaser could not be voiced again" npx tsx jobs/longform.ts teaser; exit 0; }
+          done
 
       # Rhubarb Lip Sync (MIT), pinned.
       - name: Lip sync program (cache)

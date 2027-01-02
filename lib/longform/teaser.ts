@@ -65,6 +65,15 @@ export async function prepareTeasers(d: TeaserDeps, row: Pick<VideoRow, "id" | "
   }
 }
 
+/** The teaser couldn't be made: one SKIPPED row per channel says why, on /health and in the alerts. Sends nothing. */
+export async function skipTeasers(d: Pick<TeaserDeps, "db" | "now" | "cfg" | "channels" | "report">, row: Pick<VideoRow, "id" | "week" | "mode">, script: Script, reason: string, handle: string): Promise<void> {
+  if (row.mode !== "live") return;
+  for (const channel of teaserChannels(d.channels)) {
+    const base = { video_id: row.id, channel, slot_at: ukAt(row.week, d.cfg.teaser.time).toISOString(), caption: teaserCaption(script, channel, handle) };
+    if (await addTeaser(d.db, { ...base, status: "SKIPPED", asset_id: null, note: `no teaser this week, the video went out without it: ${reason}` }, d.now())) d.report(`- Teaser for ${channel}: **SKIPPED** ${reason}`);
+  }
+}
+
 const check = (d: TeaserDeps, channel: TeaserChannel, dueAt: Date): PostCheck =>
   channel === "tiktok"
     ? channelCheck({ dueAt, media: 1 })

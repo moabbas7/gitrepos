@@ -256,7 +256,7 @@ function trim(c: Chapter, max: number): void {
 
 /** Picks a wording; the same week always gets the same one. */
 const pick = <T,>(xs: readonly T[], seed: number): T => xs[((seed % xs.length) + xs.length) % xs.length];
-const NUM = ["Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve"];
+export const NUM = ["Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve"];
 
 export function titles(v: Pick<Variant, "family" | "subject" | "theme">, n: number, total: number | null, seed: number): Pick<Script, "title" | "headline" | "thumb"> {
   if (v.family === "alternatives") {
